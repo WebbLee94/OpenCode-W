@@ -35,6 +35,7 @@ import PageHeader from '../../components/PageHeader'
 import PaginationBar from '../../components/PaginationBar'
 import SchemaBlockedState from '../datasource/SchemaBlockedState'
 import { useSchemaStatus, useOptionalDataSource } from '../datasource/useDataSource'
+import { maskSecret } from './shareMask'
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -182,6 +183,7 @@ function Sessions() {
 
   // Session share state
   const [sessionShare, setSessionShare] = useState<SessionShareDTO | null>(null)
+  const [showShareSecret, setShowShareSecret] = useState(false)
   const [showDelete, setShowDelete] = useState(false)
 
   // Sub-session selector
@@ -296,6 +298,7 @@ const listRef = useRef<HTMLDivElement>(null)
     setSearchParams(prev => { prev.set('session', sessionId); return prev })
     setSelectedSession(null)
     setSessionShare(null)
+    setShowShareSecret(false)
     invokeSafe<SessionDetailDTO | null>(IPC_CHANNELS.SESSIONS_DETAIL, sessionId)
       .then((result) => {
         setSelectedSession(result)
@@ -703,6 +706,21 @@ const listRef = useRef<HTMLDivElement>(null)
                               }
                             }} className="text-gray-400 hover:text-blue-600 text-sm">🌐 打开</button>
                           </div>
+                          {sessionShare.secret && (
+                            <div className="flex items-center gap-3 text-sm bg-gray-50 rounded p-3 mt-2">
+                              <span className="text-gray-500 truncate flex-1 font-mono text-xs">
+                                {showShareSecret ? sessionShare.secret : maskSecret(sessionShare.secret)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setShowShareSecret(v => !v)}
+                                aria-label={showShareSecret ? '隐藏 secret' : '显示 secret'}
+                                className="text-gray-400 hover:text-blue-600 text-sm"
+                              >
+                                {showShareSecret ? '隐藏' : '显示'}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
