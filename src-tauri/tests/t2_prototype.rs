@@ -7,6 +7,9 @@
 //!   cargo test --release --test t2_prototype -- --ignored --nocapture
 //! ```
 //!
+//! 默认对拍窗口：右端 = 昨天 23:59:59.999（本地时区），长度 90 天，随日期推进；
+//! 可用 `OPENCODE_W_WINDOW_START` / `OPENCODE_W_WINDOW_END`（毫秒时间戳）覆盖。
+//!
 //! 只读打开数据库；不写入、不改仓库任何数据。
 //!
 //! # 实测结论（2026-10，真实库，90 天窗口 104,765 行 / data ≈ 4.5 GB）
@@ -457,6 +460,37 @@ fn open_real_db() -> Connection {
     conn
 }
 
+/// 默认对拍窗口：右端钉到「昨天 23:59:59.999」（本地时区），长度保持 90 天。
+///
+/// 钉到昨天是为了避免运行期间 OpenCode 继续写入导致行数漂移；窗口随日期推进，
+/// 保证新写入的 `session_part` 数据总能进入对拍范围（T4-2：原默认右端钉死
+/// 2026-10-21，看不到该日期之后的新格式数据）。仍可用
+/// `OPENCODE_W_WINDOW_START` / `OPENCODE_W_WINDOW_END` 显式覆盖。
+fn default_window() -> (i64, i64) {
+    use chrono::{Duration, Local, TimeZone};
+    let tz = Local::now().timezone();
+    let end_day = (Local::now() - Duration::days(1)).date_naive();
+    let end = tz
+        .from_local_datetime(
+            &end_day
+                .and_hms_milli_opt(23, 59, 59, 999)
+                .expect("23:59:59.999 必然合法"),
+        )
+        .single()
+        .expect("昨天终点必然无歧义")
+        .timestamp_millis();
+    let start = tz
+        .from_local_datetime(
+            &(end_day - Duration::days(89))
+                .and_hms_milli_opt(0, 0, 0, 0)
+                .expect("00:00:00.000 必然合法"),
+        )
+        .single()
+        .expect("90 天前起点必然无歧义")
+        .timestamp_millis();
+    (start, end)
+}
+
 fn run(label: &str, conn: &Connection, start: i64, end: i64) -> Acc {
     let mut best = f64::MAX;
     let mut last = Acc::default();
@@ -485,18 +519,39 @@ fn run(label: &str, conn: &Connection, start: i64, end: i64) -> Acc {
 }
 
 #[test]
+fn default_window_pins_end_to_yesterday_and_keeps_90_days() {
+    use chrono::{Duration, Local, TimeZone};
+    let (start, end) = default_window();
+    assert!(end > start, "窗口起点必须早于终点");
+    let now = Local::now().timestamp_millis();
+    // 右端是「昨天 23:59:59.999」：晚于前天、不早于昨天 00:00、且不晚于当前时间。
+    let yesterday_start = (Local::now() - Duration::days(1)).date_naive().and_hms_opt(0, 0, 0).unwrap();
+    let yesterday_start_ms = Local
+        .from_local_datetime(&yesterday_start)
+        .single()
+        .unwrap()
+        .timestamp_millis();
+    assert!(end < now, "右端必须早于当前时间（避免写入漂移）");
+    assert!(end >= yesterday_start_ms, "右端必须落在昨天之内");
+    // 长度保持 90 天（含首尾两天，与原钉死窗口一致）。
+    assert_eq!(end - start, 90 * 24 * 60 * 60 * 1000 - 1);
+}
+
+#[test]
 #[ignore = "需要 OPENCODE_W_TEST_DB 指向真实库；原型基准手动运行"]
 fn prototype_scan_variants() {
     let conn = open_real_db();
+    let (default_start, default_end) = default_window();
     let start: i64 = std::env::var("OPENCODE_W_WINDOW_START")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(1_784_822_400_000);
-    // 默认钉到「昨天 23:59:59」，避免运行期间 OpenCode 继续写入导致行数漂移。
+        .unwrap_or(default_start);
+    // 默认右端钉到「昨天 23:59:59.999」，避免运行期间 OpenCode 继续写入导致
+    // 行数漂移；窗口随日期推进，新数据总能进入对拍范围（见 default_window）。
     let end: i64 = std::env::var("OPENCODE_W_WINDOW_END")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(1_792_598_399_999);
+        .unwrap_or(default_end);
 
     println!("\n== window {start}..{end} ==");
     println!("== EXPLAIN (a) ==\n    {}", explain(&conn, &sql_a()));

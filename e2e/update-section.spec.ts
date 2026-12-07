@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { readFileSync } from 'node:fs'
 import { installTauriStub, type StubPlan } from './helpers/tauri-stub'
 import { IPC_CHANNELS as CH } from '../shared/ipc-channels'
 import { expectContrastAtLeast } from './helpers/contrast'
@@ -18,7 +19,7 @@ import { expectContrastAtLeast } from './helpers/contrast'
  *
  * 环境约定（与实现一致，见 `src/features/settings/UpdateSection.tsx`）：
  *   - 纯浏览器（无 `window.__TAURI_INTERNALS__`）→ `isTauri()` 为 false，
- *     「当前版本」回落到 `package.json` 的 `v1.4.0`（并明确标注为**构建版本**，
+ *     「当前版本」回落到 `package.json` 的构建版本（并明确标注为**构建版本**，
  *     因为那不是用户装的那个版本），「可更新版本」行不渲染，
  *     状态区提示「浏览器预览环境不支持检查更新……」。
  *   - 注入 Tauri IPC stub → 可触达「检查中 / 有更新 / 失败」等真实分支。
@@ -27,8 +28,8 @@ import { expectContrastAtLeast } from './helpers/contrast'
  * 出错的状态（曾经会把失败说成「已是最新版本」），必须锁死文案。
  */
 
-/** `package.json` 的 version = 1.4.0 → 非 Tauri 回落到 `v1.4.0` */
-const BROWSER_PREVIEW_VERSION = 'v1.4.0'
+/** `package.json` 的 version（构建版本）→ 非 Tauri 回落值；从 package.json 动态读取，避免发版时漏改。 */
+const BROWSER_PREVIEW_VERSION = `v${JSON.parse(readFileSync('package.json', 'utf8')).version}`
 
 /** 非 Tauri 环境下版本号旁的来源标注（不能把仓库构建版本说成已安装版本） */
 const BUILD_VERSION_LABEL = '构建版本'
@@ -37,7 +38,7 @@ const BUILD_VERSION_LABEL = '构建版本'
 const BROWSER_PREVIEW_HINT = '浏览器预览环境不支持检查更新，请在桌面应用中查看版本信息。'
 
 /** 模拟 Tauri 环境下「发现新版本」的状态文案 */
-const AVAILABLE_HINT = '发现新版本 v1.4.1，可立即更新。'
+const AVAILABLE_HINT = '发现新版本 v1.5.1，可立即更新。'
 
 /** 模拟 Tauri 环境下「检查失败（网络）」的状态文案 */
 const NETWORK_FAIL_HINT = '网络连接失败，请检查网络后重试。'
@@ -66,7 +67,7 @@ const HEALTH = {
 const UPDATER_METADATA = {
   rid: 1,
   currentVersion: '1.4.0',
-  version: '1.4.1',
+  version: '1.5.1',
   date: '2026-10-01T00:00:00Z',
   body: '修复若干问题',
   rawJson: {},
@@ -255,7 +256,7 @@ function describeErrors(errors: CollectedErrors): string {
 /**
  * toast 提示条。
  *
- * ⚠️ toast 与读屏 live region 的文案**完全相同**（都是「已复制版本号 v1.4.0」），
+ * ⚠️ toast 与读屏 live region 的文案**完全相同**（都是「已复制版本号 {构建版本}」），
  * 直接用 `getByText` 会同时命中两个元素（strict mode violation）。
  * 这里按 toast 自己的形态（绿色提示条）精确定位。
  */
@@ -270,7 +271,7 @@ test.describe('设置页 · 版本更新（浏览器预览环境）', () => {
     await installClipboardStub(page)
   })
 
-  test('「版本更新」区渲染：当前版本回落到 package.json 的 v1.4.0（标注为构建版本）', async ({ page }) => {
+  test('「版本更新」区渲染：当前版本回落到 package.json 的构建版本（标注为构建版本）', async ({ page }) => {
     await page.goto('/#/settings')
 
     const section = page.getByTestId('update-section')
@@ -473,7 +474,7 @@ test.describe('设置页 · 版本更新（模拟 Tauri 环境）', () => {
 
     // 有更新：状态文案 + 「可更新版本」行 + 「上次检查」行
     await expect(status).toHaveText(AVAILABLE_HINT)
-    await expect(page.getByTestId('update-available-version')).toHaveText('v1.4.1')
+    await expect(page.getByTestId('update-available-version')).toHaveText('v1.5.1')
     await expect(section.getByText('可更新版本')).toBeVisible()
     await expect(section.getByText('上次检查')).toBeVisible()
 
@@ -490,7 +491,7 @@ test.describe('设置页 · 版本更新（模拟 Tauri 环境）', () => {
 
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()
-    await expect(dialog.getByText('v1.4.1')).toBeVisible()
+    await expect(dialog.getByText('v1.5.1')).toBeVisible()
 
     await dialog.getByRole('button', { name: '关闭' }).click()
 
@@ -498,7 +499,7 @@ test.describe('设置页 · 版本更新（模拟 Tauri 环境）', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0)
     // 但「有更新」的结论没有被一起丢掉
     await expect(page.getByTestId('update-status')).toHaveText(AVAILABLE_HINT)
-    await expect(page.getByTestId('update-available-version')).toHaveText('v1.4.1')
+    await expect(page.getByTestId('update-available-version')).toHaveText('v1.5.1')
     await expect(page.getByRole('button', { name: '立即更新' })).toBeVisible()
   })
 

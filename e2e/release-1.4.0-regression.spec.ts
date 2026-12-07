@@ -1,6 +1,10 @@
 import { test, expect, type Page, type Locator } from '@playwright/test'
+import { readFileSync } from 'node:fs'
 import { installTauriStub, type StubPlan, type TauriStub } from './helpers/tauri-stub'
 import { IPC_CHANNELS as CH } from '../shared/ipc-channels'
+
+/** 仓库构建版本（浏览器预览回落值）；从 package.json 读取，避免发版时漏改。 */
+const APP_VERSION = `v${JSON.parse(readFileSync('package.json', 'utf8')).version}`
 
 /**
  * 1.4.0 发布前回归 —— 用户报的原场景 + 变更面。
@@ -735,7 +739,7 @@ test.describe('C. 覆盖缺口行', () => {
 
 test.describe('D. 复制按钮', () => {
   test('D1 连续复制两次：live region 节点被重建 → 读屏会重播（不是只播一次）', async ({ page }) => {
-    // 浏览器预览环境（不装 Tauri stub）：当前版本回落到仓库构建版本 v1.4.0
+    // 浏览器预览环境（不装 Tauri stub）：当前版本回落到仓库构建版本
     await page.addInitScript(() => {
       const writes: string[] = []
       ;(window as unknown as { __clipboardWrites?: string[] }).__clipboardWrites = writes
@@ -770,7 +774,7 @@ test.describe('D. 复制按钮', () => {
 
     // 第一次复制
     await copyBtn.click()
-    await expect(live).toHaveText('已复制版本号 v1.4.0')
+    await expect(live).toHaveText(`已复制版本号 ${APP_VERSION}`)
     await expect(copyBtn.locator('svg.lucide-check')).toHaveCount(1)
     await expect(tooltip).toHaveText('已复制')
 
@@ -784,7 +788,7 @@ test.describe('D. 复制按钮', () => {
 
     // 第二次复制（文案相同）
     await copyBtn.click()
-    await expect(live).toHaveText('已复制版本号 v1.4.0')
+    await expect(live).toHaveText(`已复制版本号 ${APP_VERSION}`)
     await expect.poll(() => page.evaluate(() =>
       (window as unknown as { __clipboardWrites?: string[] }).__clipboardWrites?.length ?? 0,
     )).toBe(2)

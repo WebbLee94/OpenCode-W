@@ -1,6 +1,10 @@
 import { test, expect, type Page } from '@playwright/test'
+import { readFileSync } from 'node:fs'
 import { installTauriStub } from './helpers/tauri-stub'
 import { IPC_CHANNELS as CH } from '../shared/ipc-channels'
+
+/** 仓库构建版本（从 package.json 读取，避免发版后 E2E 断言漏改）。 */
+const APP_VERSION = JSON.parse(readFileSync('package.json', 'utf8')).version as string
 
 /**
  * 窄屏（768px）布局巡检 —— 对应 TEST-014「768px 无横向滚动」
@@ -195,7 +199,7 @@ test.describe('768px 窄屏', () => {
         'plugin:updater|check': {
           rid: 1,
           currentVersion: '1.4.0',
-          version: '1.4.1',
+          version: '1.5.0',
           date: '2026-10-01T00:00:00Z',
           body: '修复若干问题',
           rawJson: {},
@@ -212,7 +216,9 @@ test.describe('768px 窄屏', () => {
 
     // 检查一次，让「上次检查」行与「可更新版本」行都渲染出来
     await page.getByRole('button', { name: '检查更新' }).click()
-    await expect(page.getByTestId('update-status')).toHaveText(/发现新版本 v1\.4\.1/)
+    await expect(page.getByTestId('update-status')).toHaveText(
+      new RegExp(`发现新版本 v${APP_VERSION.replace(/\./g, '\\.')}`),
+    )
     await expect(page.getByTestId('update-available-version')).toBeVisible()
     await expect(section.getByText('上次检查')).toBeVisible()
 
