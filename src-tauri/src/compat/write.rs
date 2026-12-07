@@ -229,15 +229,30 @@ fn delete_in_transaction(
     //
     // 用 `octet_length`（字节数，与清理预览同口径）：只读记录头、不读 overflow 页。
     let v2_bytes = if tables.v2_message {
-        conn.query_row(
-            &format!(
-                "SELECT COALESCE(SUM(octet_length(data)), 0) FROM {V2_MESSAGE_TABLE}
-                 WHERE session_id IN (SELECT value FROM json_each(?1))"
-            ),
-            [ids_json],
-            |row| row.get::<_, i64>(0),
-        )
-        .map_err(|e| e.to_string())?
+        let message_bytes: i64 = conn
+            .query_row(
+                &format!(
+                    "SELECT COALESCE(SUM(octet_length(data)), 0) FROM {V2_MESSAGE_TABLE}
+                     WHERE session_id IN (SELECT value FROM json_each(?1))"
+                ),
+                [ids_json],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|e| e.to_string())?;
+        // 新格式体积含 session_part.data（T1-8/T1-9，与清理预览同口径）。
+        // 无表时加 0，行为零改动；blob 媒体不计入。
+        let part_bytes: i64 = if super::content::has_session_part(conn) {
+            conn.query_row(
+                "SELECT COALESCE(SUM(octet_length(data)), 0) FROM main.session_part
+                 WHERE session_id IN (SELECT value FROM json_each(?1))",
+                [ids_json],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|e| e.to_string())?
+        } else {
+            0
+        };
+        message_bytes + part_bytes
     } else {
         0
     };
@@ -322,6 +337,46 @@ fn delete_in_transaction(
     } else {
         0
     };
+
+    // 删除后安全校验（T1-9）：session_part 依赖 FK CASCADE 随 session_message
+    // 一起删除。检查残留行数并做整库 foreign_key_check；任何违规都返回 Err，
+    // 由外层 delete_in_transaction_ex 回滚整个删除事务，不留孤儿。
+    if super::content::has_session_part(conn) {
+        let leftover: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM main.session_part
+                 WHERE session_id IN (SELECT value FROM json_each(?1))",
+                [ids_json],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if leftover != 0 {
+            return Err(format!(
+                "删除后 session_part 仍有 {leftover} 行残留，已回滚"
+            ));
+        }
+        // foreign_key_check 每个违规返回一行；用 LIMIT 1 探测即可（0 = 无违规）。
+        // 限定 session_part 表（审查 P1-1）：级联删除只可能让该表的子行悬空，
+        // 整库检查在 10GB 真库上可能分钟级阻塞删除事务。
+        let has_violation = conn
+            .query_row(
+                "SELECT 1 FROM pragma_foreign_key_check('session_part') LIMIT 1",
+                [],
+                |_| Ok(true),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .unwrap_or(false);
+        if has_violation {
+            return Err(String::from(
+                "删除后 foreign_key_check 发现外键违规，已回滚",
+            ));
+        }
+        log::info!(
+            "[cleanup] session_part 级联删除校验通过：删会话 {} 个，session_part 残留 0，外键违规 0",
+            deleted_v2_sessions
+        );
+    }
 
     Ok(DeleteOutcome {
         sessions,
@@ -735,5 +790,53 @@ mod tests {
             )
             .expect("row count");
         assert_eq!(v2_rows, 4, "失败后 v2 消息必须回滚");
+    }
+
+    /// 新格式删除：session_part 依赖 FK CASCADE 随 session_message 一起删除，
+    /// 删除后无残留、foreign_key_check 为 0（T1-9）。体积含 session_part.data。
+    #[test]
+    fn deleting_v2_session_cascades_session_part_with_no_leftovers() {
+        use crate::compat::test_support::{
+            insert_session_part, insert_v2_message, insert_v2_session, v2_parts,
+        };
+
+        let conn = v2_parts();
+        // db::open 会开 foreign_keys；内存测试库需显式开启才能触发 CASCADE。
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .expect("foreign keys enable");
+        insert_v2_session(&conn, "ses_del", None);
+        insert_v2_message(
+            &conn,
+            "msg_del",
+            "ses_del",
+            "assistant",
+            0,
+            100,
+            r#"{"content":[]}"#,
+        );
+        insert_session_part(
+            &conn,
+            "msg_del",
+            "ses_del",
+            0,
+            "text",
+            r#"{"type":"text","text":"新格式正文"}"#,
+        );
+
+        let outcome = delete_sessions_exact(&conn, &["ses_del".to_string()])
+            .expect("删除成功");
+        assert_eq!(outcome.v2_message_rows, 1);
+        assert!(outcome.v2_bytes > 0, "体积含 session_part.data");
+
+        let part_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM main.session_part", [], |row| row.get(0))
+            .expect("part count");
+        assert_eq!(part_rows, 0, "session_part 级联删除，无残留");
+        let violations = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .expect("fk check");
+        assert_eq!(violations, 0, "无外键违规");
     }
 }

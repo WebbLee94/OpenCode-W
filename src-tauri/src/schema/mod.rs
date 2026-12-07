@@ -535,6 +535,46 @@ pub(crate) mod fixtures {
             time_created INTEGER NOT NULL
         );"
     }
+
+    /// 新版 v2 追加的 `session_part` 表，列与 1.5.0 T0-1 真库采样一致。
+    /// 单独提供以便旧库 fixture（v2-fresh / v2-mixed）保持「无该表」语义。
+    pub fn session_part_schema() -> &'static str {
+        "CREATE TABLE session_part (
+            message_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            ordinal INTEGER NOT NULL,
+            type TEXT NOT NULL,
+            call_id TEXT,
+            time_created INTEGER NOT NULL,
+            time_updated INTEGER NOT NULL,
+            data TEXT NOT NULL,
+            PRIMARY KEY (message_id, ordinal),
+            FOREIGN KEY (message_id) REFERENCES session_message(id) ON DELETE CASCADE,
+            FOREIGN KEY (session_id) REFERENCES session_v2(id) ON DELETE CASCADE
+        );"
+    }
+
+    /// v1 冻结事件日志：只用于 display-only event 适配器测试。
+    ///
+    /// 列与真库 `event` / `event_sequence` 一致；两个索引覆盖
+    /// `(aggregate_id, type, seq)` 与 `(aggregate_id, seq)` 两种访问路径。
+    pub fn event_schema() -> &'static str {
+        "CREATE TABLE event_sequence (
+            aggregate_id TEXT PRIMARY KEY,
+            seq INTEGER NOT NULL,
+            owner_id TEXT
+        );
+        CREATE TABLE event (
+            id TEXT PRIMARY KEY,
+            aggregate_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            type TEXT NOT NULL,
+            data TEXT NOT NULL,
+            FOREIGN KEY (aggregate_id) REFERENCES event_sequence(aggregate_id) ON DELETE CASCADE
+        );
+        CREATE INDEX event_aggregate_type_seq_idx ON event (aggregate_id, type, seq);
+        CREATE INDEX event_aggregate_seq_idx ON event (aggregate_id, seq);"
+    }
 }
 
 #[cfg(test)]

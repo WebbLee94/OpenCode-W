@@ -37,7 +37,7 @@ fn fork_set(
     end_date: Option<&str>,
     v2: bool,
 ) -> DedupSet {
-    match (start_date, end_date) {
+    let set = match (start_date, end_date) {
         (Some(s), Some(e)) => {
             let start = date_to_epoch_ms(s, true);
             let end = date_to_epoch_ms(e, false);
@@ -54,7 +54,18 @@ fn fork_set(
                 fork_stats::dedup(conn).unwrap_or_default()
             }
         }
+    };
+    // T3-2：预算触顶不再静默。旧行为返回空集（隐藏 0 条），会让克隆会话
+    // 重复计入；这里显式留痕，便于用户反馈与排查。
+    if set.exhausted {
+        log::warn!(
+            "[fork] 归因预算触顶（window={:?}..{:?}, v2={}），本次可能少算去重，已按空集处理",
+            start_date,
+            end_date,
+            v2
+        );
     }
+    set
 }
 
 /// 手动刷新分叉归因（TASK-035）。
@@ -149,6 +160,64 @@ fn window_of(start_date: Option<&str>, end_date: Option<&str>) -> stats_v2::Wind
     }
 }
 
+/// 历史可见性提示（1.5.0 T2-2 方案 B）：是否存在当前窗口之外的更早数据。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OlderDataInfo {
+    /// 是否存在早于窗口起点的数据。
+    pub has_older_data: bool,
+    /// 最早数据日期（YYYY-MM-DD，本地时区），无数据时为 None。
+    pub earliest_date: Option<String>,
+}
+
+/// dashboard:older-data — 索引友好的 EXISTS 探测 + 最早日期（YYYY-MM-DD）。
+///
+/// v2 用 `session_message.time_created`（有索引），v1 用 `session.time_created`。
+/// 只取一个 MIN + 一个 EXISTS，不做全表扫描、不返回条数（避免随时间失真）。
+#[tauri::command]
+pub async fn dashboard_older_data(
+    app: AppHandle,
+    start_date: Option<String>,
+) -> IpcResult<OlderDataInfo> {
+    let v2 = is_v2_database(&app);
+    run_db_task(app, move |db| {
+        let conn = match db::get_db(db) {
+            Ok(c) => c,
+            Err(e) => return IpcResult::err(e),
+        };
+        let start = start_date
+            .as_deref()
+            .map(|s| date_to_epoch_ms(s, true))
+            .unwrap_or(0);
+        let (table, time_col) = if v2 {
+            ("main.session_message", "time_created")
+        } else {
+            ("main.session", "time_created")
+        };
+        // 用 MIN 一次扫描拿到最早日期；EXISTS 由前端按 start 比较即可（最早
+        // 日期 < 窗口起点 ⇔ 有更早数据），避免重复查询。
+        let sql = format!(
+            "SELECT MIN({time_col}) FROM {table} WHERE {time_col} > 0"
+        );
+        let earliest_ms: Option<i64> = match conn.query_row(&sql, [], |row| row.get::<_, Option<i64>>(0)) {
+            Ok(v) => v,
+            Err(e) => return IpcResult::err(format!("历史数据探测失败：{e}")),
+        };
+        let has_older = earliest_ms.is_some_and(|ms| start > 0 && ms < start);
+        let earliest_date = earliest_ms.and_then(|ms| {
+            chrono::Local
+                .timestamp_millis_opt(ms)
+                .single()
+                .map(|dt| dt.format("%Y-%m-%d").to_string())
+        });
+        IpcResult::ok(OlderDataInfo {
+            has_older_data: has_older,
+            earliest_date,
+        })
+    })
+    .await
+}
+
 /// dashboard_overview 里 `part` 计数的 SQL。
 ///
 /// v2 没有 `part` 表，改用消息粒度（`session_message`）计数，避免查询失败后
@@ -201,21 +270,24 @@ fn build_date_filter(
 }
 
 /// Parse "YYYY-MM-DD" date string to epoch milliseconds for the start or end of day in local timezone.
-/// `start_of_day = true` → 00:00:00 local; `start_of_day = false` → 23:59:59 local.
-/// Matches the original SQL `'localtime'` modifier behavior.
+/// `start_of_day = true` → 00:00:00.000 local; `start_of_day = false` → 23:59:59.999 local.
+/// 右端取到当天最后一毫秒（1.5.0 T3-8：原 23:59:59.000 会漏掉最后 999ms）。
 pub(crate) fn date_to_epoch_ms(date_str: &str, start_of_day: bool) -> i64 {
     if let Ok(parsed) = chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
         let naive_dt = if start_of_day {
-            parsed.and_hms_opt(0, 0, 0).unwrap()
+            parsed.and_hms_milli_opt(0, 0, 0, 0)
         } else {
-            parsed.and_hms_opt(23, 59, 59).unwrap()
-        };
+            parsed.and_hms_milli_opt(23, 59, 59, 999)
+        }
+        .unwrap_or_else(|| parsed.and_hms_opt(0, 0, 0).unwrap());
         match chrono::Local.from_local_datetime(&naive_dt) {
             chrono::LocalResult::Single(dt) => dt.timestamp_millis(),
             chrono::LocalResult::Ambiguous(earliest, _) => earliest.timestamp_millis(),
             chrono::LocalResult::None => naive_dt.and_utc().timestamp_millis(),
         }
     } else {
+        // 非法日期显式留痕，避免静默返回 0 造成「查到 1970 年」的错觉。
+        log::warn!("非法日期被忽略（期望 YYYY-MM-DD）：{}", date_str);
         0
     }
 }
@@ -1330,7 +1402,31 @@ pub async fn dashboard_message_trend(
 
 #[cfg(test)]
 mod tests {
-    use super::overview_part_counts_sql;
+    use super::{date_to_epoch_ms, overview_part_counts_sql, window_of};
+
+    /// T3-8：窗口右端取到 23:59:59.999，不再漏掉当天最后 999ms。
+    #[test]
+    fn end_of_day_includes_the_last_millisecond() {
+        let start = date_to_epoch_ms("2026-12-07", true);
+        let end = date_to_epoch_ms("2026-12-07", false);
+        // 同一天的 [start, end] 跨度恰好是 24h - 1ms。
+        assert_eq!(end - start, 24 * 60 * 60 * 1000 - 1);
+        // 非法日期显式返回 0（有日志留痕），不 panic。
+        assert_eq!(date_to_epoch_ms("not-a-date", true), 0);
+    }
+
+    /// T3-7：window_of 编排层分支——缺任一端视为「全部时间」，两端齐全才开窗。
+    #[test]
+    fn window_of_covers_all_branch_shapes() {
+        assert_eq!(window_of(None, None), None);
+        assert_eq!(window_of(Some("2026-12-01"), None), None);
+        assert_eq!(window_of(None, Some("2026-12-07")), None);
+
+        let window = window_of(Some("2026-12-01"), Some("2026-12-07")).expect("两端齐全开窗");
+        let start = date_to_epoch_ms("2026-12-01", true);
+        let end = date_to_epoch_ms("2026-12-07", false);
+        assert_eq!(window, (start, end));
+    }
 
     #[test]
     fn overview_part_counts_use_session_message_on_v2() {

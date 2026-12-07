@@ -290,15 +290,28 @@ fn v2_message_stats(
     }
     let id_json = compat::json_array(ids);
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT session_id, COUNT(*), COALESCE(SUM(LENGTH(data)), 0) \
-             FROM session_message \
-             WHERE session_id IN (SELECT value FROM json_each(?1)) \
-               AND id NOT IN (SELECT value FROM json_each(?2)) \
-             GROUP BY session_id",
+    // 体积口径（1.5.0 T1-8）：v2 = session_message.data + session_part.data。
+    // 消息行数仍只按 session_message 计（parts 不参与计数）。
+    // part_size 用分组子查询（不是相关子查询），避免按消息行数重复累加。
+    // 旧库无 session_part 时 part_size 为 0，行为零改动。blob 媒体不计入。
+    let (join, size_expr) = if crate::compat::content::has_session_part(conn) {
+        (
+            " LEFT JOIN (SELECT session_id, SUM(LENGTH(data)) AS part_bytes \
+                         FROM main.session_part GROUP BY session_id) ps \
+               ON ps.session_id = sm.session_id",
+            "COALESCE(SUM(LENGTH(sm.data)), 0) + COALESCE(MAX(ps.part_bytes), 0)",
         )
-        .map_err(|e| e.to_string())?;
+    } else {
+        ("", "COALESCE(SUM(LENGTH(sm.data)), 0)")
+    };
+    let sql = format!(
+        "SELECT sm.session_id, COUNT(*), {size_expr} \
+         FROM session_message sm{join} \
+         WHERE sm.session_id IN (SELECT value FROM json_each(?1)) \
+           AND sm.id NOT IN (SELECT value FROM json_each(?2)) \
+         GROUP BY sm.session_id"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(rusqlite::params![&id_json, message_json], |row| {
             Ok((
@@ -377,9 +390,21 @@ fn v2_session_stats(
     session_id: &str,
     message_json: &str,
 ) -> Result<(i64, i64), String> {
+    // 体积含 session_part.data（T1-8）；消息行数仍只按 session_message 计。
+    // 单会话无 GROUP BY，标量子查询安全（每个会话只算一次）。
+    let size_expr = if crate::compat::content::has_session_part(conn) {
+        "COALESCE(SUM(LENGTH(sm.data)), 0) + COALESCE( \
+           (SELECT SUM(LENGTH(sp.data)) FROM main.session_part sp \
+            WHERE sp.session_id = ?1), 0)"
+    } else {
+        "COALESCE(SUM(LENGTH(sm.data)), 0)"
+    };
+    let sql = format!(
+        "SELECT COUNT(*), {size_expr} FROM session_message sm \
+         WHERE sm.session_id = ?1 AND sm.id NOT IN (SELECT value FROM json_each(?2))"
+    );
     conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0) FROM session_message \
-         WHERE session_id = ?1 AND id NOT IN (SELECT value FROM json_each(?2))",
+        &sql,
         rusqlite::params![session_id, message_json],
         |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
     )
@@ -420,38 +445,96 @@ fn v2_token_totals(
     .map_err(|e| e.to_string())
 }
 
-/// v2 工具排行：`content[].type='tool'` 的 `name` 计数。
+/// v2 排行通用计数（工具 / 技能共用）：session_part 优先 + 内联兜底双查询合并。
+///
+/// 与仪表盘 `stats_v2::ranking_name_counts` 同口径（消息级优先级、不双计），
+/// 额外按会话 id 与隐藏消息集合过滤。两源在消息级互斥（内联带 NOT EXISTS），
+/// 直接相加不重复。旧库无 session_part 时只查内联，行为零改动。
+fn v2_ranking_counts(
+    conn: &Connection,
+    session_id: &str,
+    message_json: &str,
+    part_name_expr: &str,
+    part_where: &str,
+    inline_name_expr: &str,
+    inline_where: &str,
+) -> Result<std::collections::BTreeMap<String, i64>, String> {
+    use std::collections::BTreeMap;
+
+    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+
+    let mut collect = |sql: &str, fallback: &str| -> Result<(), String> {
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(rusqlite::params![session_id, message_json], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let name = row.map_err(|e| e.to_string())?;
+            *counts
+                .entry(name.filter(|n| !n.is_empty()).unwrap_or_else(|| fallback.to_string()))
+                .or_insert(0) += 1;
+        }
+        Ok(())
+    };
+
+    if crate::compat::content::has_session_part(conn) {
+        let part_sql = format!(
+            "SELECT {part_name_expr} \
+             FROM main.session_part sp \
+             JOIN main.session_message sm ON sm.id = sp.message_id \
+             WHERE sm.session_id = ? AND sm.id NOT IN (SELECT value FROM json_each(?)) \
+               {part_where}"
+        );
+        collect(&part_sql, "unknown")?;
+
+        let inline_sql = format!(
+            "SELECT {inline_name_expr} \
+             FROM main.session_message sm, json_each(sm.data, '$.content') AS c \
+             WHERE sm.session_id = ? AND sm.id NOT IN (SELECT value FROM json_each(?)) \
+               {inline_where} \
+               AND NOT EXISTS (SELECT 1 FROM main.session_part sp WHERE sp.message_id = sm.id)"
+        );
+        collect(&inline_sql, "unknown")?;
+    } else {
+        let inline_sql = format!(
+            "SELECT {inline_name_expr} \
+             FROM main.session_message sm, json_each(sm.data, '$.content') AS c \
+             WHERE sm.session_id = ? AND sm.id NOT IN (SELECT value FROM json_each(?)) \
+               {inline_where}"
+        );
+        collect(&inline_sql, "unknown")?;
+    }
+
+    Ok(counts)
+}
+
+/// v2 工具排行：`tool` 块的 `name` 计数（新格式读 session_part）。
 fn v2_tool_ranking(
     conn: &Connection,
     session_id: &str,
     message_json: &str,
 ) -> Result<Vec<ToolRanking>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT json_extract(c.value, '$.name') as toolName, COUNT(*) as count \
-             FROM session_message sm, json_each(sm.data, '$.content') AS c \
-             WHERE sm.session_id = ? AND json_extract(c.value, '$.type') = 'tool' \
-               AND json_extract(c.value, '$.name') IS NOT NULL \
-               AND sm.id NOT IN (SELECT value FROM json_each(?)) \
-             GROUP BY toolName ORDER BY count DESC",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(rusqlite::params![session_id, message_json], |r| {
-            Ok(ToolRanking {
-                tool_name: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
-                count: r.get(1)?,
-            })
-        })
-        .map_err(|e| e.to_string())?;
-    let mut ranking = Vec::new();
-    for row in rows {
-        ranking.push(row.map_err(|e| e.to_string())?);
-    }
-    Ok(ranking)
+    let counts = v2_ranking_counts(
+        conn,
+        session_id,
+        message_json,
+        "json_extract(sp.data, '$.name')",
+        " AND sp.type = 'tool' AND json_extract(sp.data, '$.name') IS NOT NULL",
+        "json_extract(c.value, '$.name')",
+        " AND json_extract(c.value, '$.type') = 'tool' \
+         AND json_extract(c.value, '$.name') IS NOT NULL",
+    )?;
+    let mut items: Vec<(String, i64)> = counts.into_iter().collect();
+    items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(items
+        .into_iter()
+        .map(|(tool_name, count)| ToolRanking { tool_name, count })
+        .collect())
 }
 
-/// v2 技能排行：`content[].name='skill'` 的技能名计数。
+/// v2 技能排行：`skill` 工具调用的技能名计数。
 ///
 /// 口径与仪表盘 `stats_v2::skill_usage` 一致：优先非空 `state.input.name`，
 /// 退回非空 `state.input.id`（新版 OpenCode 只写 id），两者都缺失记
@@ -461,33 +544,24 @@ fn v2_skill_ranking(
     session_id: &str,
     message_json: &str,
 ) -> Result<Vec<SkillUsage>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT COALESCE(NULLIF(json_extract(c.value, '$.state.input.name'), ''), \
-                             NULLIF(json_extract(c.value, '$.state.input.id'), '')) as skillName, \
-                    COUNT(*) as count \
-             FROM session_message sm, json_each(sm.data, '$.content') AS c \
-             WHERE sm.session_id = ? AND json_extract(c.value, '$.type') = 'tool' \
-               AND json_extract(c.value, '$.name') = 'skill' \
-               AND sm.id NOT IN (SELECT value FROM json_each(?)) \
-             GROUP BY skillName ORDER BY count DESC",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(rusqlite::params![session_id, message_json], |r| {
-            Ok(SkillUsage {
-                skill_name: r
-                    .get::<_, Option<String>>(0)?
-                    .unwrap_or_else(|| String::from("unknown")),
-                count: r.get(1)?,
-            })
-        })
-        .map_err(|e| e.to_string())?;
-    let mut ranking = Vec::new();
-    for row in rows {
-        ranking.push(row.map_err(|e| e.to_string())?);
-    }
-    Ok(ranking)
+    let counts = v2_ranking_counts(
+        conn,
+        session_id,
+        message_json,
+        "COALESCE(NULLIF(json_extract(sp.data, '$.state.input.name'), ''), \
+                  NULLIF(json_extract(sp.data, '$.state.input.id'), ''))",
+        " AND sp.type = 'tool' AND json_extract(sp.data, '$.name') = 'skill'",
+        "COALESCE(NULLIF(json_extract(c.value, '$.state.input.name'), ''), \
+                  NULLIF(json_extract(c.value, '$.state.input.id'), ''))",
+        " AND json_extract(c.value, '$.type') = 'tool' \
+         AND json_extract(c.value, '$.name') = 'skill'",
+    )?;
+    let mut items: Vec<(String, i64)> = counts.into_iter().collect();
+    items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(items
+        .into_iter()
+        .map(|(skill_name, count)| SkillUsage { skill_name, count })
+        .collect())
 }
 
 /// 旧表工具排行（v1 语义，逐字沿用原 SQL）。
@@ -683,8 +757,8 @@ pub async fn sessions_list(
         }
 
         // Batch-fetch childCount, msg_count, and data_size for all returned sessions.
-        // msg_count / data_size 按会话方言取数：v2 读 session_message（+旧表尾消息），
-        // 混合库里的 legacy-only 会话与 v1 库沿用原聚合口径。
+        // msg_count / data_size 按会话方言取数：v2 读 session_message（v2-only，
+        // 不合并旧表尾消息）；混合库里的 legacy-only 会话与 v1 库沿用原聚合口径。
         if !data.is_empty() {
             let ids: Vec<String> = data.iter().map(|d| d.id.clone()).collect();
             let child_map = match child_counts(&conn, &ids) {
@@ -1925,5 +1999,42 @@ mod tests {
             rename_session(&conn, "不存在的会话", "标题").expect("v1 不校验存在性"),
             "v1 保持返回 true"
         );
+    }
+
+    /// 体积口径（T1-8）：v2 = session_message.data + session_part.data；
+    /// 消息行数只按 session_message 计，不因 parts 翻倍。
+    #[test]
+    fn v2_message_stats_include_session_part_bytes() {
+        use crate::compat::test_support::{
+            insert_session_part, insert_v2_message, insert_v2_session, v2_fresh, v2_parts,
+        };
+        use super::v2_message_stats;
+
+        let ids = vec!["ses_size".to_string()];
+
+        // 旧库（无 session_part）：体积只算 message.data。
+        let old = v2_fresh();
+        insert_v2_session(&old, "ses_size", None);
+        insert_v2_message(&old, "m1", "ses_size", "assistant", 0, 100, r#"{"content":[]}"#);
+        let (_, old_parts) = v2_message_stats(&old, &ids, "[]").expect("old stats");
+        let old_size = old_parts.get("ses_size").copied().unwrap_or(0);
+
+        // 新库：同结构 + 一条较大的 part 行。
+        let new = v2_parts();
+        insert_v2_session(&new, "ses_size", None);
+        insert_v2_message(&new, "m1", "ses_size", "assistant", 0, 100, r#"{"content":[]}"#);
+        insert_session_part(
+            &new,
+            "m1",
+            "ses_size",
+            0,
+            "tool",
+            r#"{"type":"tool","name":"read","state":{"output":"很长很长的工具输出内容用于撑大体积"}}"#,
+        );
+        let (new_msgs, new_parts) = v2_message_stats(&new, &ids, "[]").expect("new stats");
+        let new_size = new_parts.get("ses_size").copied().unwrap_or(0);
+
+        assert_eq!(new_msgs.get("ses_size"), Some(&1), "消息行数不因 parts 翻倍");
+        assert!(new_size > old_size, "新库体积含 session_part.data");
     }
 }

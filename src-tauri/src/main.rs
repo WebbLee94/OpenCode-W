@@ -21,8 +21,10 @@ pub fn run() {
             // health
             commands::database_health,
             commands::database_integrity_check,
+            commands::database_compat_report,
             // analytics (dashboard)
             commands::dashboard_overview,
+            commands::dashboard_older_data,
             commands::dashboard_tokens,
             commands::dashboard_tool_ranking,
             commands::dashboard_skill_usage,

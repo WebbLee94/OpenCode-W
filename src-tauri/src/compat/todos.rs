@@ -21,7 +21,8 @@ const TODO_STATUSES: [&str; 4] = ["pending", "in_progress", "completed", "cancel
 /// 合法优先级。
 const TODO_PRIORITIES: [&str; 3] = ["high", "medium", "low"];
 
-/// 最后一次 `todowrite` 调用（`seq` 是会话内单调序号，`c.key` 定位块内顺序）。
+/// 最后一次 `todowrite` 调用（内联 `content[]`，旧格式）。
+/// `seq` 是会话内单调序号，`c.key` 定位块内顺序。
 const LAST_TODOWRITE_SQL: &str = r#"
 SELECT sm.time_created, sm.time_updated, c.value
 FROM main.session_message AS sm,
@@ -30,6 +31,21 @@ WHERE sm.session_id = ?1
   AND json_extract(c.value, '$.type') = 'tool'
   AND json_extract(c.value, '$.name') = 'todowrite'
 ORDER BY sm.time_created DESC, sm.seq DESC, c.key DESC
+LIMIT 1
+"#;
+
+/// 最后一次 `todowrite` 调用（新格式，来自 `session_part`）。
+/// 只依赖 message_id / ordinal / data 三列；`ordinal` 定位块内顺序。
+/// 与内联查询在 Rust 侧比较时间，取较新的一条（防御性：真库新格式暂无
+/// todowrite，但若上游恢复则自动生效）。
+const LAST_TODOWRITE_PART_SQL: &str = r#"
+SELECT sm.time_created, sm.time_updated, sp.data, sm.seq, sp.ordinal
+FROM main.session_part AS sp
+JOIN main.session_message AS sm ON sm.id = sp.message_id
+WHERE sm.session_id = ?1
+  AND sp.type = 'tool'
+  AND json_extract(sp.data, '$.name') = 'todowrite'
+ORDER BY sm.time_created DESC, sm.seq DESC, sp.ordinal DESC
 LIMIT 1
 "#;
 
@@ -42,7 +58,8 @@ pub fn list_v2(conn: &Connection, session_ids: &[String]) -> Result<Vec<TodoDTO>
             .map_err(|e| e.to_string())?
             .unwrap_or_default();
 
-        let row = conn
+        // 内联来源（旧格式）。
+        let inline = conn
             .query_row(LAST_TODOWRITE_SQL, [session_id], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -53,7 +70,32 @@ pub fn list_v2(conn: &Connection, session_ids: &[String]) -> Result<Vec<TodoDTO>
             .optional()
             .map_err(|e| e.to_string())?;
 
-        let Some((time_created, time_updated, block)) = row else {
+        // 新格式来源（session_part）。旧库无表时跳过，行为零改动。
+        let part_row = if super::content::has_session_part(conn) {
+            conn.query_row(LAST_TODOWRITE_PART_SQL, [session_id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .optional()
+            .map_err(|e| e.to_string())?
+        } else {
+            None
+        };
+
+        // 取两源中时间较新的一条（同一时间取 part，防御性）。
+        let chosen = match (inline, part_row) {
+            (Some(inline), Some(part)) => {
+                if part.0 >= inline.0 { Some(part) } else { Some(inline) }
+            }
+            (Some(inline), None) => Some(inline),
+            (None, Some(part)) => Some(part),
+            (None, None) => None,
+        };
+
+        let Some((time_created, time_updated, block)) = chosen else {
             continue;
         };
         let block: Value = serde_json::from_str(&block).unwrap_or(Value::Null);

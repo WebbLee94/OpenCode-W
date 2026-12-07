@@ -8,7 +8,7 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core'
 import { open as tauriShellOpen } from '@tauri-apps/plugin-shell'
 import { IPC_CHANNELS } from '@shared/ipc-channels'
-import type { IpcResult, SchemaInfoDTO } from '@shared/types'
+import type { CompatReport, IpcResult, OlderDataInfo, SchemaInfoDTO } from '@shared/types'
 
 /**
  * Check if we are running inside a Tauri window.
@@ -110,6 +110,22 @@ export async function fetchSchemaInfo(options?: { refresh?: boolean }): Promise<
     return invokeSafe<SchemaInfoDTO>(IPC_CHANNELS.DATABASE_INFO, { refresh: true })
   }
   return invokeSafe<SchemaInfoDTO>(IPC_CHANNELS.DATABASE_INFO)
+}
+
+/**
+ * 读取上游 DB 兼容巡检结果（database:compat-report，1.5.0 T2-1）。
+ * 后端只读检查、< 100ms，不阻塞主流程。
+ */
+export async function fetchCompatReport(): Promise<CompatReport> {
+  return invokeSafe<CompatReport>(IPC_CHANNELS.DATABASE_COMPAT_REPORT)
+}
+
+/**
+ * 查询当前起始日期之前是否还有历史数据（dashboard:older-data，1.5.0 T2-2）。
+ * 只做一次轻量计数查询；非 Tauri 环境由调用方跳过。
+ */
+export async function fetchOlderData(startDate: string): Promise<OlderDataInfo> {
+  return invokeSafe<OlderDataInfo>(IPC_CHANNELS.DASHBOARD_OLDER_DATA, { startDate })
 }
 
 /**

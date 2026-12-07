@@ -4,6 +4,7 @@
 export const IPC_CHANNELS = {
   // Dashboard
   DASHBOARD_OVERVIEW: 'dashboard:overview',
+  DASHBOARD_OLDER_DATA: 'dashboard:older-data',
   DASHBOARD_TOKENS: 'dashboard:tokens',
   DASHBOARD_TOOL_RANKING: 'dashboard:toolRanking',
   DASHBOARD_SKILL_USAGE: 'dashboard:skillUsage',
@@ -43,6 +44,7 @@ export const IPC_CHANNELS = {
   DATABASE_INFO: 'database:info',
   DATABASE_HEALTH: 'database:health',
   DATABASE_INTEGRITY_CHECK: 'database:integrityCheck',
+  DATABASE_COMPAT_REPORT: 'database:compat-report',
 
   // Dialog
   DIALOG_OPEN_FILE: 'dialog:openFile',

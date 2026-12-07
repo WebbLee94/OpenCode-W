@@ -38,6 +38,11 @@ pub const EVENT_PROGRESS: &str = "search:index-progress";
 
 /// 分词器与索引格式版本；变更它会让旧索引判为失效并重建。
 const TOKENIZER_VERSION: &str = "trigram-v1";
+
+/// 内容源版本：从 v1（只读内联 content[]）升到 v2（含 session_part）。
+/// 升级到 1.5.0 后触发一次全量重建，避免老索引永久缺失新格式正文。
+/// 索引是派生数据，重建一次即可，不写用户库（ADR 0012 / 10 设计 §4.6）。
+const CONTENT_SOURCE_VERSION: &str = "2";
 const TOKENIZER: &str = "trigram";
 
 /// 每批处理的行数。
@@ -407,16 +412,39 @@ fn like_fallback(conn: &Connection, mode: SchemaMode, keyword: &str) -> Vec<Sear
     let pattern = format!("%{}%", escape_like(keyword));
 
     let sql = if mode.is_v2() {
-        "SELECT m.id, m.session_id, \
-                COALESCE(json_extract(m.data,'$.text'), json_extract(m.data,'$.content')), \
-                s.title, m.time_created \
-         FROM session_message m \
-         JOIN session s ON s.id = m.session_id \
-         WHERE m.time_created >= ?2 \
-           AND (json_extract(m.data,'$.text') LIKE ?1 ESCAPE '\\' \
-                OR json_extract(m.data,'$.content') LIKE ?1 ESCAPE '\\') \
-         ORDER BY m.time_created DESC \
-         LIMIT ?3"
+        // 新格式：assistant 正文在 session_part.type='text'，content[] 为空。
+        // 用相关子查询把 part text 拼成可 LIKE 的正文，与内联 text 一并匹配。
+        // 旧库无 session_part 表时走 else 分支的原 SQL，行为零改动。
+        if crate::compat::content::has_session_part(conn) {
+            "SELECT m.id, m.session_id, \
+                    COALESCE( \
+                      (SELECT group_concat(json_extract(sp.data,'$.text'), char(10)) \
+                       FROM session_part sp WHERE sp.message_id = m.id AND sp.type = 'text'), \
+                      json_extract(m.data,'$.text'), \
+                      json_extract(m.data,'$.content')), \
+                    s.title, m.time_created \
+             FROM session_message m \
+             JOIN session s ON s.id = m.session_id \
+             WHERE m.time_created >= ?2 \
+               AND (json_extract(m.data,'$.text') LIKE ?1 ESCAPE '\\' \
+                    OR json_extract(m.data,'$.content') LIKE ?1 ESCAPE '\\' \
+                    OR EXISTS (SELECT 1 FROM session_part sp \
+                               WHERE sp.message_id = m.id AND sp.type = 'text' \
+                                 AND json_extract(sp.data,'$.text') LIKE ?1 ESCAPE '\\')) \
+             ORDER BY m.time_created DESC \
+             LIMIT ?3"
+        } else {
+            "SELECT m.id, m.session_id, \
+                    COALESCE(json_extract(m.data,'$.text'), json_extract(m.data,'$.content')), \
+                    s.title, m.time_created \
+             FROM session_message m \
+             JOIN session s ON s.id = m.session_id \
+             WHERE m.time_created >= ?2 \
+               AND (json_extract(m.data,'$.text') LIKE ?1 ESCAPE '\\' \
+                    OR json_extract(m.data,'$.content') LIKE ?1 ESCAPE '\\') \
+             ORDER BY m.time_created DESC \
+             LIMIT ?3"
+        }
     } else {
         "SELECT m.id, m.session_id, json_extract(m.data,'$.content'), \
                 s.title, m.time_created \
@@ -549,12 +577,14 @@ pub(crate) fn build(
     let stored_path = read_meta(&side, "source_path");
     let stored_mode = read_meta(&side, "schema_mode");
     let stored_tokenizer = read_meta(&side, "tokenizer");
+    let stored_content_version = read_meta(&side, "content_source_version");
     let stored_watermark = read_meta(&side, "watermark").and_then(|v| v.parse::<i64>().ok());
 
     let mode_key = mode_key(mode);
     let rebuild = stored_path.as_deref() != Some(db_path.as_str())
         || stored_mode.as_deref() != Some(mode_key)
         || stored_tokenizer.as_deref() != Some(TOKENIZER_VERSION)
+        || stored_content_version.as_deref() != Some(CONTENT_SOURCE_VERSION)
         || stored_watermark.is_none();
 
     let start = if rebuild {
@@ -584,9 +614,15 @@ pub(crate) fn build(
             );
             watermark = watermark.max(cursor.0);
 
+            // 新格式正文批量取块（一次查询，避免逐条 N+1）。
+            let message_ids: Vec<String> = batch.iter().map(|row| row.0.clone()).collect();
+            let part_texts = fetch_part_text_batch(&source, &message_ids)?;
+
             let mut docs = Vec::new();
             for (id, session_id, msg_type, ts, data) in &batch {
-                collect_v2_docs(&mut docs, id, session_id, msg_type, *ts, data);
+                let empty: Vec<String> = Vec::new();
+                let texts = part_texts.get(id).unwrap_or(&empty);
+                collect_v2_docs(&mut docs, id, session_id, msg_type, *ts, data, texts);
             }
             insert_docs(&side, &docs)?;
 
@@ -644,6 +680,7 @@ pub(crate) fn build(
             ("source_mtime", &source_mtime(&db_path)),
             ("schema_mode", mode_key),
             ("tokenizer", TOKENIZER_VERSION),
+            ("content_source_version", CONTENT_SOURCE_VERSION),
             ("watermark", &watermark.to_string()),
             ("built_at", &now_ms().to_string()),
         ],
@@ -857,6 +894,43 @@ fn fetch_legacy_batch(conn: &Connection, cursor: &Cursor) -> Result<Vec<LegacyRo
     Ok(rows)
 }
 
+/// 批量取一批 assistant 消息的 `session_part` text 块（按 ordinal 排序）。
+///
+/// 返回 `message_id -> Vec<text>`；只查 `type='text'`，不读 tool / reasoning
+/// 输出（体积与 ADR 0009 取舍不变）。消息级优先级：有 part text 的消息不再
+/// 读内联 content[]，与取块层一致。旧库无 session_part 时返回空 Map。
+fn fetch_part_text_batch(
+    conn: &Connection,
+    message_ids: &[String],
+) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    use std::collections::HashMap;
+
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    if message_ids.is_empty() || !crate::compat::content::has_session_part(conn) {
+        return Ok(out);
+    }
+    let sql = "SELECT message_id, json_extract(data, '$.text') \
+               FROM session_part \
+               WHERE message_id IN (SELECT value FROM json_each(?1)) AND type = 'text' \
+               ORDER BY message_id, ordinal";
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|e| format!("无法读取 session_part 正文：{e}"))?;
+    let ids = crate::compat::json_array(message_ids);
+    let rows = stmt
+        .query_map([ids], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })
+        .map_err(|e| format!("无法读取 session_part 正文：{e}"))?;
+    for row in rows {
+        let (message_id, text) = row.map_err(|e| format!("无法读取 session_part 正文：{e}"))?;
+        if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+            out.entry(message_id).or_default().push(text);
+        }
+    }
+    Ok(out)
+}
+
 // ─── 文档抽取 ─────────────────────────────────────────────────────────────
 
 struct Doc {
@@ -867,7 +941,8 @@ struct Doc {
     body: String,
 }
 
-/// v2 消息 → 文档：user 取 `$.text`，assistant 取 `content[]` 中 `type=text` 的块。
+/// v2 消息 → 文档：user 取 `$.text`；assistant 优先取 `part_texts`（新格式），
+/// 无 part text 时回退 `content[]` 中 `type=text` 的块。
 ///
 /// reasoning / tool 输出默认不入索引（体积占真库 94%+，且噪音大）。
 fn collect_v2_docs(
@@ -877,6 +952,7 @@ fn collect_v2_docs(
     msg_type: &str,
     time_created: i64,
     data: &str,
+    part_texts: &[String],
 ) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
         return;
@@ -897,6 +973,22 @@ fn collect_v2_docs(
             }
         }
         "assistant" => {
+            if !part_texts.is_empty() {
+                // 新格式：session_part text 块，消息级优先，不读内联 content[]。
+                for (index, text) in part_texts.iter().enumerate() {
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        out.push(Doc {
+                            id: format!("{}:p{}", id, index),
+                            session_id: session_id.to_string(),
+                            time_created,
+                            source: "v2",
+                            body: text.to_string(),
+                        });
+                    }
+                }
+                return;
+            }
             let Some(content) = value.get("content").and_then(|v| v.as_array()) else {
                 return;
             };
@@ -1241,6 +1333,59 @@ mod tests {
             r#"{"content":[{"type":"text","text":"我们讨论了兼容层改造方案"},{"type":"reasoning","text":"推理独有词汇"},{"type":"tool","text":"工具独有词汇"}]}"#,
         );
         fixture
+    }
+
+    /// 新格式：assistant 正文在 session_part，content[] 为空 —— 索引与 LIKE
+    /// 回退都要能命中（T1-7）。
+    #[test]
+    fn v2_index_and_like_recall_session_part_text() {
+        let fixture = Fixture::new(
+            "v2-part-recall",
+            &[fixtures::v2_schema(), fixtures::session_part_schema()],
+        );
+        let conn = fixture.source();
+        insert_session_v2(&conn, "ses_part", "新格式会话");
+        insert_message_v2(
+            &conn,
+            "msg_user",
+            "ses_part",
+            "user",
+            1,
+            recent(-3000),
+            r#"{"text":"开始讨论"}"#,
+        );
+        // content[] 为空，正文落在 session_part。
+        insert_message_v2(
+            &conn,
+            "msg_part",
+            "ses_part",
+            "assistant",
+            2,
+            recent(-2000),
+            r#"{"content":[]}"#,
+        );
+        conn.execute(
+            "INSERT INTO session_part (message_id, session_id, ordinal, type, time_created, time_updated, data)
+             VALUES ('msg_part','ses_part',0,'text',?1,?1,
+               '{\"type\":\"text\",\"text\":\"量子纠缠实验的独特结论\"}')",
+            rusqlite::params![recent(-2000)],
+        )
+        .expect("part text 插入");
+
+        let index = fixture.index();
+        let outcome = fixture.build(&index);
+        assert!(outcome.indexed >= 2);
+        assert_eq!(index.status().state, IndexState::Ready);
+
+        // 索引命中新格式正文。
+        let hits = fixture.search(&index, "量子纠缠");
+        assert_eq!(hits.len(), 1, "session_part 正文应进索引");
+        assert_eq!(hits[0].session_id, "ses_part");
+
+        // LIKE 回退也命中（用未 ready 的 index 强制回退）。
+        let cold_index = SearchIndex::new();
+        let hits = fixture.search(&cold_index, "量子纠缠");
+        assert_eq!(hits.len(), 1, "LIKE 回退应命中 session_part 正文");
     }
 
     #[test]

@@ -360,27 +360,29 @@ pub fn grouped(rows: &[TokenRow], group_by: &str) -> Vec<TokenGroupDataPoint> {
 
 // ─── 工具 / 技能排行 ────────────────────────────────────────────────────
 
-/// v2 工具排行：`content[].type='tool'` 的 `name` 计数。
+/// v2 工具排行：`tool` 块的 `name` 计数（新格式读 session_part）。
 ///
 /// 与 v1 一致：名字缺失记为 `unknown`，取前 20。
 ///
-/// 计数放在内存里做：`GROUP BY` 会让 SQLite 把 `content[]` 里展开的块
-/// （真库 32 万个）带进临时 B 树，实测比「取出名字、内存计数」慢一倍以上。
+/// 计数放在内存里做：`GROUP BY` 会让 SQLite 把展开的块（真库 32 万个）
+/// 带进临时 B 树，实测比「取出名字、内存计数」慢一倍以上。
 pub fn tool_ranking(
     conn: &Connection,
     window: Window,
     hidden_json: &str,
 ) -> Result<Vec<ToolRanking>, String> {
-    let mut query = Query::new();
-    let mut sql = String::from(
-        "SELECT json_extract(c.value, '$.name')
-         FROM main.session_message sm, json_each(sm.data, '$.content') AS c
-         WHERE json_extract(c.value, '$.type') = 'tool'",
-    );
-    query.push_hidden(&mut sql, hidden_json);
-    query.push_window(&mut sql, window);
-
-    let counts = count_names(conn, &sql, &query.params, "工具排行")?;
+    let counts = ranking_name_counts(
+        conn,
+        window,
+        hidden_json,
+        RankingNameSpec {
+            part_name_expr: "json_extract(sp.data, '$.name')",
+            part_where: " AND sp.type = 'tool'",
+            inline_name_expr: "json_extract(c.value, '$.name')",
+            inline_where: " AND json_extract(c.value, '$.type') = 'tool'",
+            context: "工具排行",
+        },
+    )?;
     Ok(top_counts(
         counts,
         20,
@@ -388,32 +390,118 @@ pub fn tool_ranking(
     ))
 }
 
-/// v2 技能排行：`content[].name='skill'` 的 `state.input.name` 计数。
+/// v2 技能排行：`skill` 工具调用的 `state.input.name` / `id` 计数。
 ///
-/// 新版 OpenCode 的技能调用可能只带 `state.input.id`（无 `name`），因此
-/// 优先取非空 `name`，再退回非空 `id`；两者都缺失时仍记为 `unknown`。
+/// 新版 OpenCode 可能只带 `state.input.id`（无 `name`），因此优先取非空
+/// `name`，再退回非空 `id`；两者都缺失时仍记为 `unknown`。
 pub fn skill_usage(
     conn: &Connection,
     window: Window,
     hidden_json: &str,
 ) -> Result<Vec<SkillUsage>, String> {
-    let mut query = Query::new();
-    let mut sql = String::from(
-        "SELECT COALESCE(NULLIF(json_extract(c.value, '$.state.input.name'), ''),
-                         NULLIF(json_extract(c.value, '$.state.input.id'), ''))
-         FROM main.session_message sm, json_each(sm.data, '$.content') AS c
-         WHERE json_extract(c.value, '$.type') = 'tool'
-           AND json_extract(c.value, '$.name') = 'skill'",
-    );
-    query.push_hidden(&mut sql, hidden_json);
-    query.push_window(&mut sql, window);
-
-    let counts = count_names(conn, &sql, &query.params, "技能排行")?;
+    let skill_name = |prefix: &str| {
+        format!(
+            "COALESCE(NULLIF(json_extract({prefix}, '$.state.input.name'), ''), \
+                      NULLIF(json_extract({prefix}, '$.state.input.id'), ''))"
+        )
+    };
+    let part_name = skill_name("sp.data");
+    let inline_name = skill_name("c.value");
+    let counts = ranking_name_counts(
+        conn,
+        window,
+        hidden_json,
+        RankingNameSpec {
+            part_name_expr: &part_name,
+            part_where: " AND sp.type = 'tool' AND json_extract(sp.data, '$.name') = 'skill'",
+            inline_name_expr: &inline_name,
+            inline_where: " AND json_extract(c.value, '$.type') = 'tool' \
+                           AND json_extract(c.value, '$.name') = 'skill'",
+            context: "技能排行",
+        },
+    )?;
     Ok(top_counts(
         counts,
         20,
         |skill_name, count| SkillUsage { skill_name, count },
     ))
+}
+
+/// 双源名称计数：session_part 优先 + 内联 `content[]` 仅对无 part 行消息兜底。
+///
+/// 两源在消息级互斥（内联查询带 `NOT EXISTS`），因此把两批名字直接相加不会
+/// 重复计数——与取块层 `resolve_blocks` 的「消息级优先级」口径一致。
+///
+/// `part_where` / `inline_where` 只含编译期常量片段（不含外部输入）。
+/// 窗口与隐藏集合仍由 `Query` 参数化下推到 `session_message.time_created`。
+struct RankingNameSpec<'a> {
+    part_name_expr: &'a str,
+    part_where: &'a str,
+    inline_name_expr: &'a str,
+    inline_where: &'a str,
+    context: &'a str,
+}
+
+fn ranking_name_counts(
+    conn: &Connection,
+    window: Window,
+    hidden_json: &str,
+    spec: RankingNameSpec<'_>,
+) -> Result<BTreeMap<String, i64>, String> {
+    let RankingNameSpec {
+        part_name_expr,
+        part_where,
+        inline_name_expr,
+        inline_where,
+        context,
+    } = spec;
+    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+
+    if crate::compat::content::has_session_part(conn) {
+        // 优先源：session_part。JOIN session_message 只为窗口/隐藏下推，
+        // 窗口仍走 sm.time_created 索引，不按 sp.time_created 过滤。
+        let mut query = Query::new();
+        let mut sql = format!(
+            "SELECT {part_name_expr}
+             FROM main.session_part sp
+             JOIN main.session_message sm ON sm.id = sp.message_id
+             WHERE 1=1 {part_where}"
+        );
+        query.push_hidden(&mut sql, hidden_json);
+        query.push_window(&mut sql, window);
+        merge_counts(&mut counts, count_names(conn, &sql, &query.params, context)?);
+
+        // 兜底源：内联 content[]，仅对**没有** part 行的消息计数。
+        let mut query = Query::new();
+        let mut sql = format!(
+            "SELECT {inline_name_expr}
+             FROM main.session_message sm, json_each(sm.data, '$.content') AS c
+             WHERE 1=1 {inline_where}
+               AND NOT EXISTS (SELECT 1 FROM main.session_part sp WHERE sp.message_id = sm.id)"
+        );
+        query.push_hidden(&mut sql, hidden_json);
+        query.push_window(&mut sql, window);
+        merge_counts(&mut counts, count_names(conn, &sql, &query.params, context)?);
+    } else {
+        // 旧 v2 库（无 session_part）：保持原查询，行为零改动。
+        let mut query = Query::new();
+        let mut sql = format!(
+            "SELECT {inline_name_expr}
+             FROM main.session_message sm, json_each(sm.data, '$.content') AS c
+             WHERE 1=1 {inline_where}"
+        );
+        query.push_hidden(&mut sql, hidden_json);
+        query.push_window(&mut sql, window);
+        merge_counts(&mut counts, count_names(conn, &sql, &query.params, context)?);
+    }
+
+    Ok(counts)
+}
+
+fn merge_counts(dst: &mut BTreeMap<String, i64>, src: BTreeMap<String, i64>) {
+    for (name, count) in src {
+        *dst.entry(name).or_insert(0) += count;
+    }
 }
 
 /// 逐行取名字并在内存里计数。
@@ -822,11 +910,23 @@ pub fn cost_trend(
 
 /// 投影缓存版本号：实现变更时必须 +1，避免旧投影被复用。
 ///
+/// v3：新增 session_part tool 块读取（相关子查询列 part_tools），旧投影须作废。
 /// v2：新增「模型 / Provider 覆盖缺口」统计（投影里多算了缺口 token 与会话）。
-pub const PROJ_VERSION: u32 = 2;
+pub const PROJ_VERSION: u32 = 3;
 
 /// 单窗口投影允许的最大消息行数；超过则放弃投影、回退旧查询，避免大库内存风险。
-const PROJ_MAX_ROWS: i64 = 400_000;
+/// 单窗口投影的消息行数护栏（T2-3 复核：400k → 1,000,000）。
+///
+/// 投影内存 O(天数 + 维度 + 会话数)，不随行数增长；真库 215k 行、约 1.1k/天，
+/// 400k 约 5–6 个月触顶。触顶原为「Err 回退旧查询」（冷扫描 60–100s、无提示），
+/// 现改为到达时显式日志并继续投影，不再静默回退。结论见 ADR 0008。
+const PROJ_MAX_ROWS: i64 = 1_000_000;
+
+/// 硬护栏水位（审查 P1-3）：内存不随行数增长，但扫描时延仍是 O(rows)——
+/// 每行解析一次 data JSON，1M 行单窗扫描可能达数十秒，随库增长会击穿
+/// 「30 天单命令 < 500ms」红线。到达 PROJ_MAX_ROWS 仅 warn 继续；超过
+/// PROJ_HARD_MAX_ROWS 则恢复 Err 回退旧查询，保住最坏时延下限。
+const PROJ_HARD_MAX_ROWS: i64 = 5_000_000;
 
 /// 投影缓存条目上限（本期窗口 + 上期窗口）。
 const PROJ_CACHE_ENTRIES: usize = 2;
@@ -1081,7 +1181,19 @@ fn token_total(data: &MsgData<'_>) -> f64 {
 /// 必须拿到消息自己的 `session_id`（`s.id` 在 `LEFT JOIN` 失配时是 NULL，
 /// 孤儿消息就数不出会话）。追加在末尾是为了不改动既有列的下标，
 /// `row.get(0..=6)` 的含义保持不变。
-fn projection_sql(query: &mut Query, window: Window, hidden_json: &str) -> String {
+fn projection_sql(
+    _conn: &Connection, // T3-3 优化后主扫描不再探测 session_part，保留参数维持调用方签名
+    query: &mut Query,
+    window: Window,
+    hidden_json: &str,
+) -> String {
+    // 主扫描只做列读取（SQL 零 JSON 函数、零相关子查询），data 原样取出、Rust
+    // 一次反序列化同时拿到 tokens / cost / content。session_part 的 tool 块与
+    // 「是否有 part 行」判定改由 scan_projection 开头的 **part 预扫一趟** 提供
+    // （见 scan_part_index）：原实现用相关子查询（下标 8 part_tools / 下标 9
+    // has_any_part）对每条消息各做一次索引探测 + JSON 构造，真库 30 天窗口
+    // 约 29k 消息 × 2 次探测，是冷读 1.9s 的主要开销（T3-3 优化）。
+    // 下标 8 现在是 sm.id（消息 id），作为预扫结果的合并键。
     let mut sql = String::from(
         "SELECT sm.type,
                 strftime('%Y-%m-%d', sm.time_created / 1000, 'unixepoch', 'localtime'),
@@ -1090,7 +1202,8 @@ fn projection_sql(query: &mut Query, window: Window, hidden_json: &str) -> Strin
                 sm.data,
                 s.model,
                 s.directory,
-                sm.session_id
+                sm.session_id,
+                sm.id
          FROM main.session_message sm
          LEFT JOIN main.session_v2 s ON s.id = sm.session_id
          WHERE 1=1",
@@ -1098,6 +1211,60 @@ fn projection_sql(query: &mut Query, window: Window, hidden_json: &str) -> Strin
     query.push_hidden(&mut sql, hidden_json);
     query.push_window(&mut sql, window);
     sql
+}
+
+/// part 预扫（T3-3 优化）：一趟扫出窗口内 session_part 行，供主扫描合并。
+///
+/// 返回（按消息 id 分组的 tool 块 data 原文，出现过任意 part 行的消息 id 集合）。
+/// 窗口 / 隐藏集合下推与主扫描完全一致（都走 `sm.time_created`），因此两趟
+/// 覆盖的消息集合相同；JOIN 按主键 `(message_id, ordinal)` 不会放大行数。
+/// SQL 零 JSON 函数——data 原文交由主循环按消息惰性解析（仅 tool part 命中
+/// 的消息才解析），维持 ADR 0008「JSON 全程只解析一次（每行）」的原则。
+/// 旧库（无 session_part 表）返回空集合，主扫描自然全部回退内联 content[]。
+/// part 预扫结果：窗口内 tool 块 data 原文按消息 id 分组，
+/// 以及出现过任意 part 行的消息 id 集合（消息级优先判定用）。
+type PartIndex = (
+    std::collections::HashMap<String, Vec<String>>,
+    std::collections::HashSet<String>,
+);
+
+fn scan_part_index(
+    conn: &Connection,
+    window: Window,
+    hidden_json: &str,
+) -> Result<PartIndex, String> {
+    if !crate::compat::content::has_session_part(conn) {
+        return Ok((std::collections::HashMap::new(), std::collections::HashSet::new()));
+    }
+    let mut part_query = Query::new();
+    let mut sql = String::from(
+        "SELECT sp.message_id, sp.type, sp.data
+         FROM main.session_part sp
+         JOIN main.session_message sm ON sm.id = sp.message_id
+         WHERE 1=1",
+    );
+    part_query.push_hidden(&mut sql, hidden_json);
+    part_query.push_window(&mut sql, window);
+
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| query_error("part 预扫", e))?;
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(part_query.params.iter()))
+        .map_err(|e| query_error("part 预扫", e))?;
+
+    let mut tools: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while let Some(row) = rows.next().map_err(|e| query_error("part 预扫", e))? {
+        let message_id: String = row.get(0).map_err(|e| query_error("part 预扫", e))?;
+        let ty: String = row.get(1).map_err(|e| query_error("part 预扫", e))?;
+        let data: String = row.get(2).map_err(|e| query_error("part 预扫", e))?;
+        seen.insert(message_id.clone());
+        if ty == "tool" {
+            tools.entry(message_id).or_default().push(data);
+        }
+    }
+    Ok((tools, seen))
 }
 
 /// 测试专用：`scan_projection` 实际执行次数，**按库路径**计数（缓存命中不增加）。
@@ -1148,6 +1315,31 @@ fn reset_projection_scan_count_for_tests(path: &str) {
         .remove(path);
 }
 
+/// 把一批 tool 块累加到投影（工具/技能计数）。
+///
+/// 由扫描循环调用两次中的一次：新格式用 `part_tools` 子查询块，否则用内联
+/// `content[]` 块。消息级优先级在调用方判定，这里只负责计数。
+fn accumulate_tool_blocks(projection: &mut Projection, blocks: Vec<MsgBlock<'_>>) {
+    for block in blocks {
+        if block.ty.as_deref() != Some("tool") {
+            continue;
+        }
+        let tool = block.name.as_deref().unwrap_or("unknown");
+        *projection.tools.entry(tool.to_string()).or_insert(0) += 1;
+        if tool == "skill" {
+            let input = block.state.and_then(|state| state.input);
+            let name = shape::skill_name(
+                input.as_ref().and_then(|value| value.name.as_deref()),
+                input.as_ref().and_then(|value| value.id.as_deref()),
+            );
+            *projection
+                .skills
+                .entry(name.unwrap_or("unknown").to_string())
+                .or_insert(0) += 1;
+        }
+    }
+}
+
 /// 执行一次窗口投影扫描。
 ///
 /// 只读，不使用 `session_v2` 的聚合列，不写 `kv`。单条坏 JSON 视为投影失败
@@ -1161,7 +1353,11 @@ pub fn scan_projection(
     record_scan_for_tests(conn);
 
     let mut query = Query::new();
-    let sql = projection_sql(&mut query, window, hidden_json);
+    let sql = projection_sql(conn, &mut query, window, hidden_json);
+
+    // part 预扫（T3-3 优化）：一趟拿齐窗口内 part 行，替代主扫描逐消息的
+    // part_tools / has_any_part 相关子查询。旧库返回空集合，行为不变。
+    let (part_tools, part_all) = scan_part_index(conn, window, hidden_json)?;
 
     let mut projection = Projection::default();
     let mut buckets: BTreeMap<(String, String, String), TokenRow> = BTreeMap::new();
@@ -1174,10 +1370,22 @@ pub fn scan_projection(
 
     while let Some(row) = rows.next().map_err(|e| query_error("投影", e))? {
         projection.rows += 1;
-        if projection.rows > PROJ_MAX_ROWS {
-            return Err(format!(
-                "窗口内消息数超过投影上限 {}，回退旧查询",
+        // T2-3 复核结论（写回 ADR 0008）：投影内存是 O(天数 + 维度 + 会话数)，
+        // 不随行数增长，行数上限更像延迟护栏而非内存护栏。旧行为是超过上限
+        // 直接 Err 回退旧查询——回退是逐命令冷扫描（真库 60–100s），用户侧
+        // 表现为「某天起仪表盘突然慢 10 倍」且无提示。改为：上调上限并继续
+        // 执行 + 显式日志，不再静默回退。
+        if projection.rows == PROJ_MAX_ROWS {
+            log::warn!(
+                "[stats] 窗口内消息数达到投影上限 {}，继续投影（内存 O(窗口维度)，与行数无关）",
                 PROJ_MAX_ROWS
+            );
+        }
+        // 硬护栏（审查 P1-3）：扫描时延 O(rows)，超过该水位恢复 Err 回退旧查询。
+        if projection.rows > PROJ_HARD_MAX_ROWS {
+            return Err(format!(
+                "窗口内消息数超过硬护栏 {}，放弃投影回退旧查询",
+                PROJ_HARD_MAX_ROWS
             ));
         }
 
@@ -1191,6 +1399,11 @@ pub fn scan_projection(
         // 消息自己的会话 id：覆盖缺口按会话去重时用它（`s.id` 在孤儿消息上
         // 是 NULL，数不出会话）。
         let session_id: Option<String> = row.get(7).map_err(|e| query_error("投影", e))?;
+        // 消息 id（下标 8）：与 part 预扫结果的合并键（T3-3 优化）。
+        let message_id: String = row.get(8).map_err(|e| query_error("投影", e))?;
+        // 消息级优先（审查 P1-2 口径）：预扫集合里出现过任意 part 行即忽略内联。
+        let has_any_part = part_all.contains(&message_id);
+        let part_tool_datas = part_tools.get(&message_id);
 
         // 消息趋势：与旧 SQL 一致，排除三类事件，其余类型全部计入。
         if !HIDDEN_MESSAGE_TYPES.contains(&kind.as_str()) {
@@ -1298,26 +1511,26 @@ pub fn scan_projection(
             }
         }
 
-        // 工具 / 技能：旧 SQL 不筛消息类型，所有消息的 content[] 都计入。
-        if let Some(blocks) = parsed.content {
-            for block in blocks {
-                if block.ty.as_deref() != Some("tool") {
-                    continue;
-                }
-                let tool = block.name.as_deref().unwrap_or("unknown");
-                *projection.tools.entry(tool.to_string()).or_insert(0) += 1;
-                if tool == "skill" {
-                    let input = block.state.and_then(|state| state.input);
-                    let name = shape::skill_name(
-                        input.as_ref().and_then(|value| value.name.as_deref()),
-                        input.as_ref().and_then(|value| value.id.as_deref()),
-                    );
-                    *projection
-                        .skills
-                        .entry(name.unwrap_or("unknown").to_string())
-                        .or_insert(0) += 1;
+        // 工具 / 技能：旧 SQL 不筛消息类型，所有消息的 tool 块都计入。
+        // 消息级优先级（与取块层 resolve_blocks、SQL 回退路径 NOT EXISTS 一致）：
+        // 消息有**任何** part 行 → 只用预扫的 part tool 块（可能为空，即 0 个工具），
+        // 忽略内联 content[]；无任何 part 行 → 回退内联 content[]。不双计。
+        if has_any_part {
+            if let Some(datas) = part_tool_datas {
+                for part_data in datas {
+                    match serde_json::from_str::<MsgBlock<'_>>(part_data) {
+                        Ok(mut block) => {
+                            // 预扫已按 sp.type='tool' 筛行；个别 data 顶层缺 type
+                            // 字段时仍按 tool 计（与原相关子查询硬编码 'tool' 一致）。
+                            block.ty = Some(std::borrow::Cow::Borrowed("tool"));
+                            accumulate_tool_blocks(&mut projection, vec![block]);
+                        }
+                        Err(_) => continue, // 坏 part 块跳过，与取块层防御口径一致
+                    }
                 }
             }
+        } else if let Some(blocks) = parsed.content {
+            accumulate_tool_blocks(&mut projection, blocks);
         }
     }
 
@@ -2548,10 +2761,12 @@ mod projection_tests {
     /// （`json_extract` 每次调用都重新解析整条 JSON，实测 19s+）。
     #[test]
     fn projection_sql_contains_no_json_functions() {
+        // T3-3 优化后主扫描不再查 session_part，SQL 恒为纯列读取，无 JSON 函数。
+        let conn = db();
         let mut query = super::Query::new();
-        let sql = super::projection_sql(&mut query, Some((1, 2)), "[]");
+        let sql = super::projection_sql(&conn, &mut query, Some((1, 2)), "[]");
         let lowered = sql.to_lowercase();
-        assert!(!lowered.contains("json"), "投影 SQL 不得包含 JSON 函数：{sql}");
+        assert!(!lowered.contains("json"), "旧库投影 SQL 不得包含 JSON 函数：{sql}");
         assert!(sql.contains("sm.data"), "data 必须原样取出：{sql}");
         assert!(sql.contains("s.model") && sql.contains("s.directory"), "{sql}");
         assert_eq!(sql.matches("strftime").count(), 3, "日期键仍由 SQL 计算：{sql}");
@@ -2559,9 +2774,70 @@ mod projection_tests {
         // 唯一的例外是分叉隐藏集合：json_each 只解析「被隐藏的消息 id 数组」
         // （几十个元素），与逐条解析 4.5GB 的 data 是两回事。
         let mut hidden_query = super::Query::new();
-        let sql = super::projection_sql(&mut hidden_query, Some((1, 2)), "[\"hidden\"]");
+        let sql = super::projection_sql(&conn, &mut hidden_query, Some((1, 2)), "[\"hidden\"]");
         assert_eq!(sql.matches("json_").count(), 1, "{sql}");
         assert!(sql.contains("json_each(?3)") || sql.contains("json_each(?"), "{sql}");
+    }
+
+    /// 新库（有 session_part）：主扫描 SQL 必须**完全不触碰 session_part**——
+    /// part 数据由 `scan_part_index` 预扫一趟提供（T3-3 优化，消除逐消息相关
+    /// 子查询），SQL 回归纯列读取（零 JSON 函数、零子查询）。
+    #[test]
+    fn projection_sql_on_new_db_has_no_part_subquery() {
+        let conn = crate::compat::test_support::v2_parts();
+        let mut query = super::Query::new();
+        let sql = super::projection_sql(&conn, &mut query, Some((1, 2)), "[]");
+        assert!(
+            !sql.to_lowercase().contains("session_part"),
+            "主扫描不得再查 session_part（预扫负责）：{sql}"
+        );
+        assert!(
+            !sql.to_lowercase().contains("json"),
+            "主扫描 SQL 不得包含 JSON 函数：{sql}"
+        );
+        assert!(sql.contains("sm.id"), "必须输出消息 id 作为预扫合并键：{sql}");
+        assert!(sql.contains("sm.time_created"), "窗口仍由消息时间驱动：{sql}");
+    }
+
+    /// part 预扫：tool 块按消息 id 分组、任意 part 行进入 seen 集合；旧库为空。
+    #[test]
+    fn scan_part_index_groups_tools_and_tracks_seen_messages() {
+        let conn = db();
+        conn.execute_batch(
+            "CREATE TABLE main.session_part (
+                message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                type TEXT NOT NULL, call_id TEXT, time_created INTEGER, time_updated INTEGER,
+                data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));",
+        )
+        .expect("session_part 建表");
+        session(&conn, "s1", Some("gpt-4o"), Some("/repo/alpha"));
+        message(&conn, "mm", "s1", "assistant", TS1, r#"{"content":[],"tokens":{}}"#);
+        // 同一消息两条 part：tool 行进 tool 组，text 行只影响 seen。
+        conn.execute(
+            "INSERT INTO main.session_part (message_id, session_id, ordinal, type, time_created, time_updated, data)
+             VALUES ('mm','s1',0,'tool',?1,?1,'{\"type\":\"tool\",\"name\":\"grep\",\"state\":{\"input\":{}}}')",
+            rusqlite::params![TS1],
+        )
+        .expect("tool part 插入");
+        conn.execute(
+            "INSERT INTO main.session_part (message_id, session_id, ordinal, type, time_created, time_updated, data)
+             VALUES ('mm','s1',1,'text',?1,?1,'{\"type\":\"text\",\"text\":\"正文\"}')",
+            rusqlite::params![TS1],
+        )
+        .expect("text part 插入");
+
+        let (tools, seen) = super::scan_part_index(&conn, WINDOW, "[]").expect("预扫");
+        assert!(seen.contains("mm"), "任意 part 行都必须进入 seen 集合");
+        let datas = tools.get("mm").expect("tool part 必须按消息 id 分组");
+        assert_eq!(datas.len(), 1, "tool 组只含 tool 行（text 不进组）：{tools:?}");
+    }
+
+    /// part 预扫在旧库（无 session_part 表）返回空集合，主扫描自然回退内联。
+    #[test]
+    fn scan_part_index_is_empty_without_part_table() {
+        let conn = db();
+        let (tools, seen) = super::scan_part_index(&conn, WINDOW, "[]").expect("预扫");
+        assert!(tools.is_empty() && seen.is_empty());
     }
 
     #[test]
@@ -2837,6 +3113,191 @@ mod projection_tests {
             &super::derive_token_stats(&projection),
             "全时间窗口 token 总量",
         );
+    }
+
+    /// 建一个带 session_part 的库：一条消息既有内联 content（基线），
+    /// 两条新格式消息只落在 session_part。
+    fn parts_db() -> Connection {
+        let conn = db();
+        conn.execute_batch(
+            "CREATE TABLE main.session_part (
+                message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                type TEXT NOT NULL, call_id TEXT, time_created INTEGER, time_updated INTEGER,
+                data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));",
+        )
+        .expect("session_part 建表");
+        session(&conn, "s1", Some("gpt-4o"), Some("/repo/alpha"));
+        // 旧格式消息：内联两个 tool（read + skill:write）
+        message(
+            &conn,
+            "m_old",
+            "s1",
+            "assistant",
+            TS1,
+            r#"{"content":[{"type":"tool","name":"read"},{"type":"tool","name":"skill","state":{"input":{"name":"write"}}}],"tokens":{}}"#,
+        );
+        // 新格式消息：content 为空，tool 落在 session_part
+        message(&conn, "m_new", "s1", "assistant", TS2, r#"{"content":[],"tokens":{}}"#);
+        conn.execute(
+            "INSERT INTO main.session_part (message_id, session_id, ordinal, type, time_created, time_updated, data)
+             VALUES ('m_new','s1',0,'tool',?1,?1,
+               '{\"type\":\"tool\",\"name\":\"grep\",\"state\":{\"input\":{}}}')",
+            rusqlite::params![TS2],
+        )
+        .expect("part tool 插入");
+        conn.execute(
+            "INSERT INTO main.session_part (message_id, session_id, ordinal, type, time_created, time_updated, data)
+             VALUES ('m_new','s1',1,'tool',?1,?1,
+               '{\"type\":\"tool\",\"name\":\"skill\",\"state\":{\"input\":{\"id\":\"pdf\"}}}')",
+            rusqlite::params![TS2],
+        )
+        .expect("part skill 插入");
+        conn
+    }
+
+    /// 投影 / SQL 回退 / 独立 oracle 三者在新格式下必须一致（T1-2 验收）。
+    #[test]
+    fn session_part_ranking_matches_projection_and_fallback() {
+        let conn = parts_db();
+
+        let fallback_tools = tool_ranking(&conn, WINDOW, "[]").expect("回退工具排行");
+        let projection = scan_projection(&conn, WINDOW, "[]").expect("投影");
+        let projected_tools = super::derive_tool_ranking(&projection);
+        // 独立 oracle：直接数两源的 name（不依赖任一实现路径）。
+        let oracle_tools: std::collections::BTreeMap<String, i64> = {
+            let mut m = std::collections::BTreeMap::new();
+            *m.entry("read".to_string()).or_insert(0) += 1; // 内联
+            *m.entry("grep".to_string()).or_insert(0) += 1; // part
+            *m.entry("skill".to_string()).or_insert(0) += 1; // 内联 skill
+            *m.entry("skill".to_string()).or_insert(0) += 1; // part skill
+            m
+        };
+
+        let as_map = |items: &[super::ToolRanking]| -> std::collections::BTreeMap<String, i64> {
+            items
+                .iter()
+                .map(|item| (item.tool_name.clone(), item.count))
+                .collect()
+        };
+        assert_eq!(as_map(&fallback_tools), oracle_tools, "回退路径");
+        assert_eq!(as_map(&projected_tools), oracle_tools, "投影路径");
+
+        let fallback_skills = skill_usage(&conn, WINDOW, "[]").expect("回退技能排行");
+        let projected_skills = super::derive_skill_usage(&projection);
+        let skill_map = |items: &[super::SkillUsage]| -> std::collections::BTreeMap<String, i64> {
+            items
+                .iter()
+                .map(|item| (item.skill_name.clone(), item.count))
+                .collect()
+        };
+        let mut oracle_skills = std::collections::BTreeMap::new();
+        *oracle_skills.entry("write".to_string()).or_insert(0) += 1;
+        *oracle_skills.entry("pdf".to_string()).or_insert(0) += 1;
+        assert_eq!(skill_map(&fallback_skills), oracle_skills, "技能回退路径");
+        assert_eq!(skill_map(&projected_skills), oracle_skills, "技能投影路径");
+    }
+
+    /// 消息级优先级：同一消息同时有内联与 part 时只算 part，不双计（M3/M4）。
+    #[test]
+    fn session_part_priority_prevents_double_counting() {
+        let conn = db();
+        conn.execute_batch(
+            "CREATE TABLE main.session_part (
+                message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                type TEXT NOT NULL, call_id TEXT, time_created INTEGER, time_updated INTEGER,
+                data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));",
+        )
+        .expect("session_part 建表");
+        session(&conn, "s1", Some("gpt-4o"), Some("/repo/alpha"));
+        // 同一消息：内联一个 tool + part 两个 tool
+        message(
+            &conn,
+            "m_conflict",
+            "s1",
+            "assistant",
+            TS1,
+            r#"{"content":[{"type":"tool","name":"inline_only"}],"tokens":{}}"#,
+        );
+        for (ord, name) in [(0, "part_a"), (1, "part_b")] {
+            conn.execute(
+                &format!(
+                    "INSERT INTO main.session_part (message_id, session_id, ordinal, type, time_created, time_updated, data)
+                     VALUES ('m_conflict','s1',{ord},'tool',?1,?1,
+                       '{{\"type\":\"tool\",\"name\":\"{name}\",\"state\":{{\"input\":{{}}}}}}')"
+                ),
+                rusqlite::params![TS1],
+            )
+            .expect("part 插入");
+        }
+
+        let tools = tool_ranking(&conn, WINDOW, "[]").expect("回退排行");
+        let map: std::collections::BTreeMap<_, _> = tools
+            .iter()
+            .map(|item| (item.tool_name.clone(), item.count))
+            .collect();
+        assert_eq!(map.get("part_a"), Some(&1));
+        assert_eq!(map.get("part_b"), Some(&1));
+        assert_eq!(map.get("inline_only"), None, "part 优先，内联不双计");
+
+        let projection = scan_projection(&conn, WINDOW, "[]").expect("投影");
+        let projected = super::derive_tool_ranking(&projection);
+        let pmap: std::collections::BTreeMap<_, _> = projected
+            .iter()
+            .map(|item| (item.tool_name.clone(), item.count))
+            .collect();
+        assert_eq!(pmap.get("part_a"), Some(&1));
+        assert_eq!(pmap.get("part_b"), Some(&1));
+        assert_eq!(pmap.get("inline_only"), None, "投影同样按消息级优先级");
+    }
+
+    /// P1-2 回归（混合形态）：消息只有**非 tool** 的 part 行（text）+ 内联
+    /// tool 块。消息级优先语义：有 part 行即忽略内联 → 两路径都必须计 0 个
+    /// tool。修复前投影按「part_tools 非空」判定会误计内联 tool，与回退
+    /// SQL 的 NOT EXISTS（任意 part 行）口径分歧。
+    #[test]
+    fn mixed_message_with_text_part_ignores_inline_tools_consistently() {
+        let conn = db();
+        conn.execute_batch(
+            "CREATE TABLE main.session_part (
+                message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                type TEXT NOT NULL, call_id TEXT, time_created INTEGER, time_updated INTEGER,
+                data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal));",
+        )
+        .expect("session_part 建表");
+        session(&conn, "s1", Some("gpt-4o"), Some("/repo/alpha"));
+        // 混合消息：内联一个 tool 块，part 只有 text 行。
+        message(
+            &conn,
+            "m_mixed",
+            "s1",
+            "assistant",
+            TS1,
+            r#"{"content":[{"type":"tool","name":"inline_only"}],"tokens":{}}"#,
+        );
+        conn.execute(
+            "INSERT INTO main.session_part (message_id, session_id, ordinal, type, time_created, time_updated, data)
+             VALUES ('m_mixed','s1',0,'text',?1,?1,'{\"type\":\"text\",\"text\":\"正文\"}')",
+            rusqlite::params![TS1],
+        )
+        .expect("text part 插入");
+
+        let oracle: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+        let fallback = tool_ranking(&conn, WINDOW, "[]").expect("回退排行");
+        let fmap: std::collections::BTreeMap<_, _> = fallback
+            .iter()
+            .map(|item| (item.tool_name.clone(), item.count))
+            .collect();
+        assert_eq!(fmap, oracle, "回退路径：混合消息不得计入内联 tool");
+        assert_eq!(fmap.get("inline_only"), None);
+
+        let projection = scan_projection(&conn, WINDOW, "[]").expect("投影");
+        let projected = super::derive_tool_ranking(&projection);
+        let pmap: std::collections::BTreeMap<_, _> = projected
+            .iter()
+            .map(|item| (item.tool_name.clone(), item.count))
+            .collect();
+        assert_eq!(pmap, oracle, "投影路径必须与回退路径口径一致");
+        assert_eq!(pmap.get("inline_only"), None, "有 part 行即忽略内联");
     }
 }
 

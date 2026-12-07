@@ -1,10 +1,36 @@
 use std::path::{Path, PathBuf};
 
+/// 构造允许的数据库根目录清单（纯函数，便于单测注入）。
+fn allowed_db_roots(home: &Path, cwd: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![home.join(".local/share/opencode")];
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        if !xdg.trim().is_empty() {
+            roots.push(PathBuf::from(xdg).join("opencode"));
+        }
+    }
+    // dirs::data_dir() 跨平台：Linux 遵循 XDG，Windows 为 %APPDATA%，macOS 为
+    // ~/Library/Application Support；追加 opencode 与 opencode/db 两种落点。
+    if let Some(data) = dirs::data_dir() {
+        roots.push(data.join("opencode"));
+        roots.push(data.join("opencode").join("db"));
+    }
+    if let Some(local_data) = dirs::data_local_dir() {
+        roots.push(local_data.join("opencode"));
+    }
+    roots.push(cwd.join("test-data"));
+    roots
+}
+
 /// Validate that a database path is within allowed directories.
 ///
-/// Strategy: only allow files under ~/.local/share/opencode/
-/// or the project's test-data/ directory.
-/// This prevents path traversal attacks.
+/// 允许的目录（1.5.0 T2-4 放宽，先按平台约定实现；符号链接逃逸仍由
+/// canonicalize + path_is_within 严格拒绝）：
+/// 1. `~/.local/share/opencode`（Linux/macOS 默认）；
+/// 2. `$XDG_DATA_HOME/opencode`（若设置，`dirs::data_dir()` 会解析）；
+/// 3. Windows `%APPDATA%/opencode` 与 `%LOCALAPPDATA%/opencode`；
+/// 4. 项目 `test-data/`（开发/测试）。
+///
+/// 仍只允许 `.db` 扩展名（见 validate_db_extension），防止路径遍历。
 pub fn validate_db_path(path_str: &str) -> Result<PathBuf, String> {
     if path_str.is_empty() {
         return Err("数据库路径为空".into());
@@ -12,8 +38,7 @@ pub fn validate_db_path(path_str: &str) -> Result<PathBuf, String> {
 
     let home = dirs::home_dir().ok_or("无法获取家目录路径")?;
     let cwd = std::env::current_dir().unwrap_or_default();
-
-    let allowed_roots = [home.join(".local/share/opencode"), cwd.join("test-data")];
+    let allowed_roots = allowed_db_roots(&home, &cwd);
 
     let path = Path::new(path_str);
     let abs = if path.is_absolute() {
@@ -233,6 +258,20 @@ pub fn validate_shell_url(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T2-4：白名单包含默认路径、平台数据目录与项目 test-data；始终不含家目录本身。
+    #[test]
+    fn allowed_db_roots_cover_default_and_platform_paths() {
+        let home = Path::new("/home/testuser");
+        let cwd = Path::new("/work/OpenCode-W");
+        let roots = allowed_db_roots(home, cwd);
+
+        assert!(roots.contains(&home.join(".local/share/opencode")));
+        assert!(roots.contains(&cwd.join("test-data")));
+        // 家目录本身与项目根目录不得进入白名单（防止放宽变成任意文件可读）。
+        assert!(!roots.contains(&home.to_path_buf()));
+        assert!(!roots.contains(&cwd.to_path_buf()));
+    }
 
     #[test]
     fn test_validate_db_extension_ok() {

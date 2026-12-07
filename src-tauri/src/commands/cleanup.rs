@@ -770,11 +770,26 @@ fn size_filter_passes(
 }
 
 /// v2 侧的每会话聚合：消息行数与体积（一次 `GROUP BY` 顺序扫描）。
+///
+/// 体积口径（T1-8）：v2 = `session_message.data` + `session_part.data`（字节数）。
+/// part 体积用分组子查询 LEFT JOIN（不是相关子查询），避免按消息行数重复累加；
+/// 旧库无 session_part 时用原 `V2_MESSAGE_AGG`，行为零改动。blob 媒体不计入。
 fn v2_message_agg(
     conn: &rusqlite::Connection,
 ) -> Result<HashMap<String, (i64, i64)>, String> {
+    let agg_sql = if crate::compat::content::has_session_part(conn) {
+        "SELECT sm.session_id AS session_id, COUNT(*) AS cnt, \
+                COALESCE(SUM(octet_length(sm.data)), 0) + COALESCE(MAX(ps.part_bytes), 0) AS total \
+         FROM main.session_message sm \
+         LEFT JOIN (SELECT session_id, SUM(octet_length(data)) AS part_bytes \
+                    FROM main.session_part GROUP BY session_id) ps \
+           ON ps.session_id = sm.session_id \
+         GROUP BY sm.session_id"
+    } else {
+        V2_MESSAGE_AGG
+    };
     let mut stmt = conn
-        .prepare(&format!("SELECT session_id, cnt, total FROM ({V2_MESSAGE_AGG})"))
+        .prepare(&format!("SELECT session_id, cnt, total FROM ({agg_sql})"))
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |row| {

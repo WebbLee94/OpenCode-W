@@ -6,8 +6,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const MAX_CANDIDATES: usize = 256;
-pub const MAX_ROWS: usize = 50_000;
-pub const MAX_DIGESTS: usize = 50_000;
+/// 归因预算（1.5.0 T3-2）：从 50k 上调到 200k。
+/// 真库 30 天约 15k 新消息 + 极少 fork，50k 已接近触顶；触顶会静默返回空集
+/// （隐藏 0 条），使克隆会话重复计入。投影内存 O(窗口)，提高预算不会线性吃内存。
+/// 触顶仍会置 exhausted 并由调用方记录显式日志，不再静默失效。
+pub const MAX_ROWS: usize = 200_000;
+pub const MAX_DIGESTS: usize = 200_000;
 
 #[derive(Clone)]
 struct CacheEntry {
@@ -603,7 +607,16 @@ fn load_transcript_v2(
         };
         let role = v2_role(&message_type);
 
-        let parts = crate::compat::parts::map_message(&message_id, session_id, &message_type, &data);
+        // 统一内容源（1.5.0 T1-6）：新格式从 session_part 取块，指纹才不会退化。
+        let blocks = crate::compat::content::resolve_blocks(conn, &message_id, &data)
+            .map_err(|e| e.to_string())?;
+        let parts = crate::compat::parts::map_message_with_blocks(
+            &message_id,
+            session_id,
+            &message_type,
+            &data,
+            &blocks,
+        );
         let mut part_digests = Vec::new();
         for part in &parts {
             if !budget.spend_row() || !budget.spend_digest() {
@@ -836,7 +849,9 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, project_id TEXT, time_created INTEGER, time_updated INTEGER);
              CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT, time_created INTEGER);
-             CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, data TEXT, time_created INTEGER);",
+             CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, data TEXT, time_created INTEGER);
+             CREATE INDEX idx_message_session ON message(session_id);
+             CREATE INDEX idx_part_message ON part(message_id);",
         )
         .unwrap();
     }
