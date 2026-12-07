@@ -57,7 +57,7 @@ function renderProvider() {
 
 function makeUpdate(overrides: Record<string, unknown> = {}) {
   return {
-    version: '1.4.1',
+    version: '1.5.1',
     date: '2026-10-01T00:00:00Z',
     body: '修复若干问题',
     downloadAndInstall: vi.fn(async () => {}),
@@ -99,7 +99,7 @@ describe('UpdateProvider.check', () => {
 
     expect(latest.checkStatus).toBe('available')
     expect(latest.state).toBe('available')
-    expect(latest.info?.version).toBe('1.4.1')
+    expect(latest.info?.version).toBe('1.5.1')
     expect(latest.dialogOpen).toBe(true)
     expect(latest.error).toBeNull()
   })
@@ -308,6 +308,6 @@ describe('UpdateProvider.dismissDialog', () => {
 
     expect(latest.dialogOpen).toBe(false)
     expect(latest.state).toBe('available')
-    expect(latest.info?.version).toBe('1.4.1')
+    expect(latest.info?.version).toBe('1.5.1')
   })
 })

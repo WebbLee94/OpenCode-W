@@ -24,7 +24,7 @@ vi.mock('@/hooks/useToast', () => ({
 }))
 
 const INFO: UpdateInfo = {
-  version: '1.4.1',
+  version: '1.5.1',
   releaseDate: '2026-10-01T00:00:00Z',
   releaseNotes: '修复若干问题',
   sizeBytes: 0,

@@ -12,6 +12,13 @@ import { UpdateContext } from '@/features/update/UpdateContext'
 import type { UseUpdateStatus } from '@/features/update/useUpdateStatus'
 import type { UpdateErrorCode, UpdateInfo } from '@shared/types'
 import { UPDATE_ERROR_COPY } from '@/features/update/errorClassifier'
+import pkg from '../../../package.json'
+
+/**
+ * 非 Tauri（浏览器预览）下展示的是仓库构建版本，与 package.json 同步。
+ * 用动态值而不是写死，避免每次发版都要改测试。
+ */
+const FALLBACK_VERSION = `v${pkg.version}`
 
 const { isTauriMock, getVersionMock, addToast, writeText, openExternalMock } = vi.hoisted(() => ({
   isTauriMock: vi.fn(() => true),
@@ -35,7 +42,7 @@ vi.mock('@/hooks/useToast', () => ({
 }))
 
 const INFO: UpdateInfo = {
-  version: '1.4.1',
+  version: '1.5.1',
   releaseDate: '2026-10-01T00:00:00Z',
   releaseNotes: '修复若干问题',
   sizeBytes: 0,
@@ -127,9 +134,9 @@ describe('UpdateSection 状态机', () => {
       info: INFO,
       lastCheckedAt: 1_700_000_000_000,
     })
-    expect(screen.getByTestId('update-available-version').textContent).toBe('v1.4.1')
+    expect(screen.getByTestId('update-available-version').textContent).toBe('v1.5.1')
     expect(screen.getByText('可更新版本')).toBeTruthy()
-    expect(statusText()).toBe('发现新版本 v1.4.1，可立即更新。')
+    expect(statusText()).toBe('发现新版本 v1.5.1，可立即更新。')
   })
 
   it('下载中：仍展示可更新版本，文案为下载中', () => {
@@ -139,8 +146,8 @@ describe('UpdateSection 状态机', () => {
       info: INFO,
       progress: { bytesPerSecond: 1024, percent: 42, transferred: 42, total: 100 },
     })
-    expect(screen.getByTestId('update-available-version').textContent).toBe('v1.4.1')
-    expect(statusText()).toBe('正在下载 v1.4.1…')
+    expect(screen.getByTestId('update-available-version').textContent).toBe('v1.5.1')
+    expect(statusText()).toBe('正在下载 v1.5.1…')
   })
 
   it('已下载待安装：文案提示重启后生效', () => {
@@ -150,7 +157,7 @@ describe('UpdateSection 状态机', () => {
       info: INFO,
       progress: { bytesPerSecond: 0, percent: 100, transferred: 100, total: 100 },
     })
-    expect(statusText()).toBe('新版本 v1.4.1 已下载完成，重启后生效。')
+    expect(statusText()).toBe('新版本 v1.5.1 已下载完成，重启后生效。')
   })
 
   it('安装中：文案提示正在安装并重启', () => {
@@ -407,7 +414,7 @@ describe('UpdateSection 版本号措辞', () => {
   it('浏览器预览：版本号旁标注「构建版本」并给出说明', () => {
     isTauriMock.mockReturnValue(false)
     renderSection()
-    expect(screen.getByTestId('update-current-version').textContent).toBe('v1.4.0')
+    expect(screen.getByTestId('update-current-version').textContent).toBe(FALLBACK_VERSION)
     expect(screen.getByTestId('update-version-source').textContent).toBe('构建版本')
     expect(screen.getByTestId('update-version-note').textContent).toContain('构建版本')
   })
@@ -487,7 +494,7 @@ describe('UpdateSection 回归', () => {
 
     // 没有错误文案、没有 alert
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(statusText()).toBe('发现新版本 v1.4.1，可立即更新。')
+    expect(statusText()).toBe('发现新版本 v1.5.1，可立即更新。')
     expect(statusText()).not.toContain('失败')
   })
 })

@@ -25,7 +25,7 @@ function resolve(partial: {
 
 describe('resolveUpdateStatus', () => {
   it('非 Tauri：提示浏览器预览不支持', () => {
-    const view = resolve({ tauri: false, checkStatus: 'available', state: 'available', version: '1.4.1' })
+    const view = resolve({ tauri: false, checkStatus: 'available', state: 'available', version: '1.5.1' })
     expect(view.text).toBe(UPDATE_STATUS_COPY.browserUnsupported)
   })
 
@@ -46,23 +46,23 @@ describe('resolveUpdateStatus', () => {
   })
 
   it('有更新', () => {
-    const view = resolve({ checkStatus: 'available', state: 'available', version: '1.4.1' })
-    expect(view.text).toBe('发现新版本 v1.4.1，可立即更新。')
+    const view = resolve({ checkStatus: 'available', state: 'available', version: '1.5.1' })
+    expect(view.text).toBe('发现新版本 v1.5.1，可立即更新。')
     expect(view.tone).toBe('info')
   })
 
   it('下载中', () => {
-    const view = resolve({ checkStatus: 'available', state: 'downloading', version: '1.4.1' })
-    expect(view.text).toBe('正在下载 v1.4.1…')
+    const view = resolve({ checkStatus: 'available', state: 'downloading', version: '1.5.1' })
+    expect(view.text).toBe('正在下载 v1.5.1…')
   })
 
   it('已下载待安装', () => {
-    const view = resolve({ checkStatus: 'available', state: 'downloaded', version: '1.4.1' })
-    expect(view.text).toBe('新版本 v1.4.1 已下载完成，重启后生效。')
+    const view = resolve({ checkStatus: 'available', state: 'downloaded', version: '1.5.1' })
+    expect(view.text).toBe('新版本 v1.5.1 已下载完成，重启后生效。')
   })
 
   it('安装中', () => {
-    const view = resolve({ checkStatus: 'available', state: 'installing', version: '1.4.1' })
+    const view = resolve({ checkStatus: 'available', state: 'installing', version: '1.5.1' })
     expect(view.text).toBe('正在安装并重启应用，请稍候。')
     expect(view.spinning).toBe(true)
   })
