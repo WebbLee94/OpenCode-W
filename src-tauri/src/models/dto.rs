@@ -453,9 +453,15 @@ pub struct PartDTO {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_time: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_status_code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_retryable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub compaction_auto: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compaction_overflow: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compaction_tail_start_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<PartAttachment>>,
 }

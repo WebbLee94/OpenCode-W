@@ -19,7 +19,8 @@ use serde_json::Value;
 use crate::commands::messages::{MessageDetailDTO, MessageListResult};
 use crate::models::dto::MessageDTO;
 
-use super::{json_array, parts, v2_session_ids_in, Dialect, Env};
+use super::part_shape::{self, PartMeta};
+use super::{event_parts, json_array, parts, v2_session_ids_in, Dialect, Env};
 
 /// 展示层可见的 v2 消息类型（其余只计入统计，不参与列表分页）。
 /// 生产路径的隐藏逻辑由 SQL 的 `visible` 列完成，这里的白名单供单测断言口径。
@@ -43,6 +44,47 @@ SELECT sm.id AS id,
        LENGTH(sm.data) AS data_size,
        sm.time_created AS time_created,
        COALESCE(
+         (SELECT GROUP_CONCAT(substr(json_extract(c.value, '$.text'), 1, 200), char(10) || char(10))
+          FROM json_each(sm.data, '$.content') AS c
+          WHERE json_extract(c.value, '$.type') = 'text'),
+         json_extract(sm.data, '$.text'),
+         ''
+       ) AS preview,
+       CASE sm.type
+         WHEN 'user' THEN 1
+         WHEN 'assistant' THEN 1
+         WHEN 'system' THEN 1
+         WHEN 'synthetic' THEN 1
+         WHEN 'compaction' THEN 1
+         ELSE 0
+       END AS visible
+FROM main.session_message AS sm
+WHERE sm.session_id IN (SELECT value FROM json_each(?1))
+"#;
+
+/// 新版 v2 的消息分页预览：assistant 正文优先取 `session_part` 的 text 行，
+/// 无 part 行时回退内联 `content[]`（消息级优先级，与取块层一致）。
+///
+/// 只在 `has_session_part(conn)` 为真时使用——旧库无该表，引用会报错。
+/// 子查询按 `ordinal` 保证顺序，`type='text'` 只取正文块（不取 reasoning /
+/// tool 输出，与内联预览口径一致）。
+const V2_PAGE_SELECT_PARTS: &str = r#"
+SELECT sm.id AS id,
+       sm.session_id AS session_id,
+       CASE sm.type
+         WHEN 'user' THEN 'user'
+         WHEN 'assistant' THEN 'assistant'
+         WHEN 'system' THEN 'system'
+         WHEN 'synthetic' THEN 'system'
+         WHEN 'compaction' THEN 'system'
+         ELSE 'system'
+       END AS role,
+       LENGTH(sm.data) AS data_size,
+       sm.time_created AS time_created,
+       COALESCE(
+         (SELECT GROUP_CONCAT(substr(json_extract(sp.data, '$.text'), 1, 200), char(10) || char(10))
+          FROM main.session_part AS sp
+          WHERE sp.message_id = sm.id AND sp.type = 'text'),
          (SELECT GROUP_CONCAT(substr(json_extract(c.value, '$.text'), 1, 200), char(10) || char(10))
           FROM json_each(sm.data, '$.content') AS c
           WHERE json_extract(c.value, '$.type') = 'text'),
@@ -142,14 +184,76 @@ pub fn detail(conn: &Connection, message_id: &str) -> Result<Option<MessageDetai
 
     let data: Value = serde_json::from_str(&data_str).unwrap_or(Value::Null);
 
+    // 统一内容源：session_part 优先、内联 content[] 兜底（1.5.0 T1-4）。
+    let blocks = super::content::resolve_blocks(conn, message_id, &data)?;
+
+    // display-only event 适配器（ADR 0014）：只服务消息详情；无 event 表时
+    // `session_index` 返回 None，下面的组装与接入前逐字段一致。
+    let event_index = event_parts::session_index(conn, &session_id);
+    let event_message = event_index
+        .as_ref()
+        .and_then(|index| index.message(message_id));
+
+    // 对齐校验与 event 是否提供 step-finish 共同决定是否保留合成 step-finish：
+    // 对齐失败时 event 补丁整体放弃，合成 step-finish 必须保留，否则会少一个气泡。
+    let event_can_finish = event_message
+        .map(|event| {
+            event.matches_content_blocks(blocks.len()) && event.has_step_finish()
+        })
+        .unwrap_or(false);
+
+    let mut mapped = parts::map_message_with_blocks_opts(
+        message_id,
+        &session_id,
+        &message_type,
+        &data,
+        &blocks,
+        parts::MapOptions {
+            synthesize_step_finish: !event_can_finish,
+        },
+    );
+
+    // 消息级压缩记录：`session_message.type='compaction'` → 合成 CompactionPart。
+    // 这条消息本身就是压缩事件，event 里的 compaction 补丁（挂在 user 消息上）
+    // 与它不是同一条消息，因此这里不再走 event 补丁，避免出现两个边界线。
+    let mut event_inserted_finish = false;
+    if message_type == "compaction" {
+        let part_id = format!("{message_id}:compaction");
+        mapped.push(part_shape::compaction_message_part(
+            PartMeta {
+                id: &part_id,
+                message_id,
+                session_id: &session_id,
+                data_size: 0,
+            },
+            &data,
+        ));
+    } else if let Some(event) = event_message {
+        event_inserted_finish = event_parts::apply(
+            conn,
+            &session_id,
+            message_id,
+            &mut mapped,
+            blocks.len(),
+            message_type == "user",
+            event,
+        );
+    }
+
+    // 补丁被跳过（载荷被裁剪 / 回查失败）时回退到合成 step-finish：
+    // `apply` 的返回值是唯一可信的「实际插入」信号，不能只看索引。
+    if message_type == "assistant" && event_can_finish && !event_inserted_finish {
+        mapped.push(parts::synthetic_step_finish(message_id, &session_id, &data));
+    }
+
     Ok(Some(MessageDetailDTO {
         id: message_id.to_string(),
         session_id: session_id.clone(),
         role: role_for_type(&message_type).to_string(),
         data_size: data_str.len() as i64,
         time_created,
-        content: parts::message_text(&data),
-        parts: parts::map_message(message_id, &session_id, &message_type, &data),
+        content: parts::message_text_from_blocks(&data, &blocks),
+        parts: mapped,
     }))
 }
 
@@ -226,9 +330,14 @@ fn fetch_page(
         return Ok(Vec::new());
     }
 
+    let select = if super::content::has_session_part(conn) {
+        V2_PAGE_SELECT_PARTS
+    } else {
+        V2_PAGE_SELECT
+    };
     let sql = format!(
         "SELECT id, session_id, role, data_size, time_created, preview, visible FROM (\n\
-         {V2_PAGE_SELECT}\
+         {select}\
          \n) WHERE visible = 1\nORDER BY time_created ASC, id ASC LIMIT ?2 OFFSET ?3"
     );
 
@@ -269,8 +378,9 @@ mod tests {
 
     use super::{detail, is_visible_type, list, list_by_parent, role_for_type};
     use crate::compat::test_support::{
-        insert_legacy_message, insert_legacy_part, insert_legacy_session, insert_v2_message,
-        insert_v2_session, open_env, v2_mixed,
+        insert_event, insert_event_sequence, insert_legacy_message, insert_legacy_part,
+        insert_legacy_session, insert_v2_message, insert_v2_session, open_env, v2_events,
+        v2_mixed,
     };
     use crate::compat::{env, v2_share};
 
@@ -595,4 +705,165 @@ mod tests {
         assert_eq!(compat.mode, crate::schema::SchemaMode::V2Mixed);
         assert!(v2_share(&conn, "ses_both").expect("share runs").is_none());
     }
+    /// event 适配器接入点：assistant 消息用 event 的 step-start / step-finish，
+    /// 并抑制 v2 的合成 step-finish（同一条消息只出现一个步骤尾）。
+    #[test]
+    fn detail_uses_event_step_finish_and_suppresses_the_synthetic_one() {
+        let conn = v2_events();
+        insert_v2_session(&conn, "ses_evt", Some("事件会话"));
+        insert_v2_message(
+            &conn,
+            "msg_evt",
+            "ses_evt",
+            "assistant",
+            0,
+            100,
+            &json!({
+                "content": [
+                    {"type": "reasoning", "text": "先想"},
+                    {"type": "text", "text": "答案"}
+                ],
+                "finish": "stop",
+                "tokens": {"input": 99, "output": 99}
+            })
+            .to_string(),
+        );
+        insert_event_sequence(&conn, "ses_evt", 10);
+        let events = [
+            (1, json!({"id": "prt_s", "messageID": "msg_evt", "type": "step-start"}), 100),
+            (2, json!({"id": "prt_r", "messageID": "msg_evt", "type": "reasoning", "text": "先想"}), 101),
+            (3, json!({"id": "prt_t", "messageID": "msg_evt", "type": "text", "text": "答案"}), 102),
+            (
+                4,
+                json!({"id": "prt_f", "messageID": "msg_evt", "type": "step-finish",
+                       "reason": "stop", "cost": 0.03,
+                       "tokens": {"input": 7, "output": 2}}),
+                103,
+            ),
+        ];
+        for (seq, part, time_ms) in events {
+            insert_event(
+                &conn,
+                &format!("evt_{seq}"),
+                "ses_evt",
+                seq,
+                "message.part.updated.1",
+                &json!({"part": part, "time": time_ms}).to_string(),
+            );
+        }
+        open_env(&conn);
+
+        let message = detail(&conn, "msg_evt")
+            .expect("detail runs")
+            .expect("v2 message exists");
+
+        let types: Vec<&str> = message.parts.iter().map(|part| part.part_type.as_str()).collect();
+        assert_eq!(types, vec!["step-start", "reasoning", "text", "step-finish"]);
+        let finish_count = message
+            .parts
+            .iter()
+            .filter(|part| part.part_type == "step-finish")
+            .count();
+        assert_eq!(finish_count, 1, "合成 step-finish 必须被抑制");
+        let finish = message.parts.last().expect("finish");
+        assert_eq!(finish.cost, Some(0.03));
+        assert_eq!(finish.tokens.as_ref().map(|tokens| tokens.input), Some(7));
+    }
+
+    /// 消息级 compaction：合成 CompactionPart，`auto = reason == "auto"`，
+    /// summary/status/cost/tokens 进入 DTO。
+    #[test]
+    fn detail_synthesizes_compaction_part_for_compaction_message() {
+        let conn = v2_events();
+        insert_v2_session(&conn, "ses_comp", Some("压缩会话"));
+        insert_v2_message(
+            &conn,
+            "msg_comp",
+            "ses_comp",
+            "compaction",
+            0,
+            100,
+            &json!({
+                "time": {"created": 100},
+                "status": "completed",
+                "reason": "auto",
+                "summary": "压缩后的工作摘要",
+                "cost": 0.2,
+                "tokens": {"input": 9, "output": 2, "reasoning": 0, "cache": {"read": 1, "write": 0}}
+            })
+            .to_string(),
+        );
+        open_env(&conn);
+
+        let message = detail(&conn, "msg_comp")
+            .expect("detail runs")
+            .expect("compaction message exists");
+
+        assert_eq!(message.parts.len(), 1, "没有正文块时只产出压缩边界");
+        let part = &message.parts[0];
+        assert_eq!(part.part_type, "compaction");
+        assert_eq!(part.compaction_auto, Some(true));
+        assert_eq!(part.status.as_deref(), Some("completed"));
+        assert_eq!(part.cost, Some(0.2));
+        assert_eq!(part.summary.as_deref(), Some("压缩后的工作摘要"));
+        assert_eq!(part.text.as_deref(), Some("压缩后的工作摘要"), "全文进 text");
+        assert_eq!(part.tokens.as_ref().map(|tokens| tokens.cache_read), Some(1));
+    }
+
+    /// event 只有 step-start（没有 step-finish）时，合成 step-finish 必须保留。
+    #[test]
+    fn detail_with_event_step_start_keeps_the_synthetic_finish() {
+        let conn = v2_events();
+        insert_v2_session(&conn, "ses_step", Some("步骤会话"));
+        insert_v2_message(
+            &conn,
+            "msg_step",
+            "ses_step",
+            "assistant",
+            0,
+            100,
+            &json!({
+                "content": [{"type": "text", "text": "答案"}],
+                "finish": "stop",
+                "tokens": {"input": 5, "output": 1}
+            })
+            .to_string(),
+        );
+        insert_event_sequence(&conn, "ses_step", 10);
+        for (seq, part, time_ms) in [
+            (1, json!({"id": "prt_s", "messageID": "msg_step", "type": "step-start"}), 100),
+            (2, json!({"id": "prt_t", "messageID": "msg_step", "type": "text", "text": "答案"}), 101),
+        ] {
+            insert_event(
+                &conn,
+                &format!("evt_step_{seq}"),
+                "ses_step",
+                seq,
+                "message.part.updated.1",
+                &json!({"part": part, "time": time_ms}).to_string(),
+            );
+        }
+        open_env(&conn);
+
+        let message = detail(&conn, "msg_step")
+            .expect("detail runs")
+            .expect("v2 message exists");
+        let types: Vec<&str> = message.parts.iter().map(|part| part.part_type.as_str()).collect();
+        assert_eq!(types, vec!["step-start", "text", "step-finish"]);
+        let finish = message.parts.last().expect("finish");
+        assert_eq!(finish.id, "msg_step:step-finish", "回退到合成 step-finish");
+        assert_eq!(finish.tokens.as_ref().map(|tokens| tokens.input), Some(5));
+    }
+
+    /// 无 event 表时详情逐字段保持现状（不因为适配器接入多出/少掉 Part）。
+    #[test]
+    fn detail_without_event_table_keeps_existing_parts() {
+        let (conn, _info) = fixture();
+        let message = detail(&conn, "msg_01")
+            .expect("detail runs")
+            .expect("v2 message exists");
+        assert_eq!(message.parts.len(), 2);
+        assert_eq!(message.parts[1].id, "msg_01:step-finish");
+    }
+
 }

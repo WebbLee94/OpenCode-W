@@ -120,12 +120,21 @@ pub struct PartDTOOut {
     pub retry_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", rename = "retryTime")]
     pub retry_time: Option<i64>,
+    /// canonical `error.statusCode`；`retryError` 保持字符串兼容旧前端。
+    #[serde(skip_serializing_if = "Option::is_none", rename = "retryStatusCode")]
+    pub retry_status_code: Option<i64>,
+    /// canonical `error.isRetryable`；缺失表示上游未记录。
+    #[serde(skip_serializing_if = "Option::is_none", rename = "retryRetryable")]
+    pub retry_retryable: Option<bool>,
 
     // CompactionPart
     #[serde(skip_serializing_if = "Option::is_none", rename = "compactionAuto")]
     pub compaction_auto: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none", rename = "compactionOverflow")]
     pub compaction_overflow: Option<bool>,
+    /// 新版本 compaction 可能带 `tail_start_id`（保留对话起点），可选透传。
+    #[serde(skip_serializing_if = "Option::is_none", rename = "compactionTailStartId")]
+    pub compaction_tail_start_id: Option<String>,
 }
 
 impl PartDTOOut {
@@ -178,8 +187,11 @@ impl PartDTOOut {
             retry_attempt: None,
             retry_error: None,
             retry_time: None,
+            retry_status_code: None,
+            retry_retryable: None,
             compaction_auto: None,
             compaction_overflow: None,
+            compaction_tail_start_id: None,
         }
     }
 }
@@ -208,101 +220,7 @@ pub struct MessageListResult {
     pub page_size: i64,
 }
 
-// ─── JSON helpers ─────────────────────────────────────────────────────────
-
-/// Navigate a JSON value by dot-separated path (e.g., "state.status").
-/// Returns the first non-null value found across the provided paths.
-fn pick_first<'a>(data: &'a serde_json::Value, paths: &[&str]) -> Option<&'a serde_json::Value> {
-    for p in paths {
-        let json_path = format!("/{}", p.replace('.', "/"));
-        if let Some(v) = data.pointer(&json_path) {
-            if !v.is_null() {
-                return Some(v);
-            }
-        }
-    }
-    None
-}
-
-/// Pick a string value from the first non-empty path.
-fn pick_str(data: &serde_json::Value, paths: &[&str]) -> Option<String> {
-    pick_first(data, paths)
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-}
-
-/// Pick a non-empty string value (TS `pick<string>(...) || undefined` semantics).
-fn pick_str_opt(data: &serde_json::Value, paths: &[&str]) -> Option<String> {
-    pick_str(data, paths).filter(|s| !s.is_empty())
-}
-
-/// Pick an i64 value.
-fn pick_i64(data: &serde_json::Value, paths: &[&str]) -> Option<i64> {
-    pick_first(data, paths).and_then(|v| v.as_i64())
-}
-
-/// Pick an f64 value.
-fn pick_f64(data: &serde_json::Value, paths: &[&str]) -> Option<f64> {
-    pick_first(data, paths).and_then(|v| v.as_f64())
-}
-
-/// Pick a bool value.
-fn pick_bool(data: &serde_json::Value, paths: &[&str]) -> Option<bool> {
-    pick_first(data, paths).and_then(|v| v.as_bool())
-}
-
-/// Convert a JSON value to string (TS `asString`).
-/// - String → as-is
-/// - Other → pretty-printed JSON
-/// - Null/None → empty string
-fn as_string(v: Option<&serde_json::Value>) -> String {
-    match v {
-        None => String::new(),
-        Some(serde_json::Value::Null) => String::new(),
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(other) => serde_json::to_string_pretty(other).unwrap_or_default(),
-    }
-}
-
-/// Convert a JSON value to Option<String> (TS `asStringOrUndef`).
-/// Empty results become None.
-fn as_string_or_undef(v: Option<&serde_json::Value>) -> Option<String> {
-    let s = as_string(v);
-    if s.is_empty() {
-        None
-    } else {
-        Some(s)
-    }
-}
-
-/// Truncate a string to `max` Unicode characters (TS `text.slice(0, max)`).
-fn truncate_chars(s: &str, max: usize) -> String {
-    s.chars().take(max).collect()
-}
-
-/// Truncate with ellipsis if longer than `max` chars.
-fn truncate_with_ellipsis(s: &str, max: usize) -> Option<String> {
-    if s.is_empty() {
-        return None;
-    }
-    if s.chars().count() > max {
-        let truncated: String = s.chars().take(max).collect();
-        Some(format!("{}...", truncated))
-    } else {
-        Some(s.to_string())
-    }
-}
-
-/// Parse a PartTimeRange from a JSON object.
-fn parse_time_range(v: &serde_json::Value) -> Option<PartTimeRange> {
-    if !v.is_object() {
-        return None;
-    }
-    Some(PartTimeRange {
-        start: v.get("start").and_then(|s| s.as_i64()),
-        end: v.get("end").and_then(|e| e.as_i64()),
-    })
-}
+// ─── Row helpers ──────────────────────────────────────────────────────────
 
 /// Extract time_created from a rusqlite Row, handling both INTEGER and TEXT.
 fn row_get_time(row: &rusqlite::Row, idx: usize) -> rusqlite::Result<i64> {
@@ -337,10 +255,11 @@ fn parse_date_string(s: &str) -> i64 {
 
 // ─── parse_part_data ──────────────────────────────────────────────────────
 
-/// Parse a part row's data JSON into a PartDTOOut.
+/// 解析一条 v1 `part.data` 行为 `PartDTOOut`。
 ///
-/// Mirrors the 216-line TS `parsePartData` function from electron/ipc/messages.ts.
-/// Handles 12 PartType variants with canonical/flat field compatibility.
+/// 12 种 Part 的字段映射统一收敛到 [`crate::compat::part_shape`]；v1 与
+/// v2 内联块、event 载荷共用同一套语义，避免三处各写一份后悄悄漂移。
+/// `data_size` 仍按原始 JSON 字节数计算，保持 v1 IPC 输出不变。
 fn parse_part_data(
     row_id: &str,
     row_message_id: &str,
@@ -350,336 +269,15 @@ fn parse_part_data(
     let data: serde_json::Value =
         serde_json::from_str(row_data).unwrap_or(serde_json::Value::Null);
 
-    let part_type = data
-        .get("type")
-        .and_then(|v| v.as_str())
-        .unwrap_or("text")
-        .to_string();
-
-    let data_size = row_data.len() as i64;
-
-    let mut part = PartDTOOut::new(
-        row_id,
-        row_message_id,
-        row_session_id,
-        part_type.clone(),
-        data_size,
-    );
-
-    // metadata (applies to text/reasoning/tool)
-    if let Some(meta) = data.get("metadata") {
-        if meta.is_object() {
-            part.metadata = Some(meta.clone());
-        }
-    }
-
-    match part_type.as_str() {
-        // ============ TextPart ============
-        "text" => {
-            let text = as_string(pick_first(&data, &["text", "content"]));
-            part.text = if text.is_empty() { None } else { Some(text.clone()) };
-            part.summary = truncate_with_ellipsis(&text, 200);
-            if pick_bool(&data, &["synthetic"]) == Some(true) {
-                part.synthetic = Some(true);
-            }
-            if pick_bool(&data, &["ignored"]) == Some(true) {
-                part.ignored = Some(true);
-            }
-            if let Some(t) = pick_first(&data, &["time"]) {
-                part.time = parse_time_range(t);
-            }
-        }
-
-        // ============ ReasoningPart ============
-        "reasoning" => {
-            let text = as_string(pick_first(&data, &["text", "content"]));
-            part.text = if text.is_empty() { None } else { Some(text.clone()) };
-            part.summary = truncate_with_ellipsis(&text, 200);
-            if let Some(t) = pick_first(&data, &["time"]) {
-                part.time = parse_time_range(t);
-            }
-        }
-
-        // ============ ToolPart ============
-        "tool" => {
-            // canonical: state nested; flat: tool_name/tool_input/tool_output/status
-            part.tool_name = Some(pick_str(&data, &["tool", "tool_name"]).unwrap_or_default());
-            part.call_id = pick_str_opt(&data, &["callID"]);
-
-            let status = pick_str(&data, &["state.status", "status"])
-                .unwrap_or_else(|| "completed".to_string());
-            if matches!(status.as_str(), "pending" | "running" | "completed" | "error") {
-                part.tool_state = Some(status.clone());
-            }
-            part.status = Some(status.clone());
-
-            part.summary = Some(
-                part.tool_name
-                    .clone()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "[tool]".to_string()),
-            );
-
-            // input
-            if let Some(input) = pick_first(&data, &["state.input", "tool_input", "input"]) {
-                part.input = as_string_or_undef(Some(input));
-            }
-            // output
-            if let Some(output) = pick_first(&data, &["state.output", "tool_output", "output"]) {
-                part.output = as_string_or_undef(Some(output));
-            }
-            // error
-            if let Some(error) = pick_first(&data, &["state.error", "error"]) {
-                part.error = as_string_or_undef(Some(error));
-            }
-            // title
-            if let Some(title) = pick_str_opt(&data, &["state.title", "title"]) {
-                part.title = Some(title);
-            }
-            // attachments
-            if let Some(atts) = pick_first(&data, &["state.attachments"]) {
-                if let Some(arr) = atts.as_array() {
-                    part.attachments = Some(
-                        arr.iter()
-                            .map(|a| PartAttachment {
-                                mime: a
-                                    .get("mime")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string(),
-                                url: a
-                                    .get("url")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string(),
-                                filename: a
-                                    .get("filename")
-                                    .and_then(|v| v.as_str())
-                                    .map(|s| s.to_string()),
-                            })
-                            .collect(),
-                    );
-                }
-            }
-            // time
-            if let Some(t) = pick_first(&data, &["state.time", "time"]) {
-                part.time = parse_time_range(t);
-            }
-        }
-
-        // ============ FilePart ============
-        "file" => {
-            part.file_mime = pick_str_opt(&data, &["mime"]);
-            part.file_name = pick_str_opt(&data, &["filename"]);
-            part.file_url = pick_str_opt(&data, &["url"]);
-            if let Some(source) = pick_first(&data, &["source"]) {
-                if source.is_object() {
-                    part.file_source = Some(source.clone());
-                }
-            }
-            let filename = part
-                .file_name
-                .clone()
-                .or_else(|| part.file_url.clone())
-                .unwrap_or_else(|| "file".to_string());
-            let mime = part.file_mime.clone().unwrap_or_default();
-            part.summary = Some(format!("[file] {} {}", mime, filename).trim().to_string());
-        }
-
-        // ============ PatchPart ============
-        "patch" => {
-            part.patch_hash = pick_str_opt(&data, &["hash"]);
-            // patchFiles is Vec<String>
-            if let Some(files) = pick_first(&data, &["files"]) {
-                if let Some(arr) = files.as_array() {
-                    let names: Vec<String> = arr
-                        .iter()
-                        .filter_map(|f| f.as_str().map(|s| s.to_string()))
-                        .collect();
-                    if !names.is_empty() {
-                        part.patch_files = Some(names);
-                    }
-                }
-            }
-            part.summary = Some(format!(
-                "[patch] {} 个文件",
-                part.patch_files.as_ref().map(|v| v.len()).unwrap_or(0)
-            ));
-        }
-
-        // ============ SnapshotPart ============
-        "snapshot" => {
-            let snap = pick_str(&data, &["snapshot"]).unwrap_or_default();
-            part.snapshot_data = if snap.is_empty() { None } else { Some(snap.clone()) };
-            part.summary = Some(if snap.is_empty() {
-                "[snapshot]".to_string()
-            } else if snap.chars().count() > 30 {
-                format!("[snapshot] {}...", truncate_chars(&snap, 30))
-            } else {
-                format!("[snapshot] {}", snap)
-            });
-        }
-
-        // ============ AgentPart ============
-        "agent" => {
-            part.agent_name = pick_str_opt(&data, &["name"]);
-            if let Some(source) = pick_first(&data, &["source"]) {
-                if source.is_object() {
-                    part.agent_source = Some(source.clone());
-                }
-            }
-            part.summary = Some(
-                part.agent_name
-                    .clone()
-                    .map(|n| format!("agent: {}", n))
-                    .unwrap_or_else(|| "[agent]".to_string()),
-            );
-        }
-
-        // ============ StepStartPart ============
-        "step-start" => {
-            let snap = pick_first(&data, &["snapshot"]);
-            match snap {
-                Some(serde_json::Value::String(s)) => {
-                    part.step_snapshot = Some(s.clone());
-                    part.summary = Some(format!("[step] {}", truncate_chars(s, 30)));
-                }
-                Some(obj) if obj.is_object() => {
-                    let step_name = obj
-                        .get("step_name")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string());
-                    let step_id = obj.get("step_id");
-                    let id_str = step_id
-                        .and_then(|v| {
-                            if let Some(n) = v.as_i64() {
-                                Some(n.to_string())
-                            } else {
-                                v.as_str().map(|s| s.to_string())
-                            }
-                        })
-                        .unwrap_or_default();
-                    part.summary = Some(if let Some(name) = step_name {
-                        name
-                    } else {
-                        format!("Step {}", id_str)
-                    });
-                }
-                _ => {
-                    part.summary = Some("Step start".to_string());
-                }
-            }
-        }
-
-        // ============ StepFinishPart ============
-        "step-finish" => {
-            let reason = pick_str(&data, &["reason", "result"])
-                .unwrap_or_else(|| "completed".to_string());
-            part.reason = Some(reason.clone());
-            part.status = Some(reason.clone());
-            part.cost = pick_f64(&data, &["cost"]);
-
-            if let Some(tokens) = pick_first(&data, &["tokens"]) {
-                if tokens.is_object() {
-                    let cache_nested = tokens.get("cache").map(|c| c.is_object()).unwrap_or(false);
-                    let (cache_read, cache_write) = if cache_nested {
-                        let cache = tokens.get("cache").unwrap();
-                        (
-                            cache.get("read").and_then(|v| v.as_i64()).unwrap_or(0),
-                            cache.get("write").and_then(|v| v.as_i64()).unwrap_or(0),
-                        )
-                    } else {
-                        (
-                            tokens.get("cache_read").and_then(|v| v.as_i64()).unwrap_or(0),
-                            tokens.get("cache_write").and_then(|v| v.as_i64()).unwrap_or(0),
-                        )
-                    };
-                    let t = PartTokens {
-                        input: tokens.get("input").and_then(|v| v.as_i64()).unwrap_or(0),
-                        output: tokens.get("output").and_then(|v| v.as_i64()).unwrap_or(0),
-                        reasoning: tokens.get("reasoning").and_then(|v| v.as_i64()).unwrap_or(0),
-                        cache_read,
-                        cache_write,
-                        // v1 的 total 由渲染端自行相加，保持 IPC 输出与 1.3.5 一致。
-                        total: None,
-                    };
-                    let mut summary_parts = Vec::new();
-                    if t.input != 0 {
-                        summary_parts.push(format!("in {}", t.input));
-                    }
-                    if t.output != 0 {
-                        summary_parts.push(format!("out {}", t.output));
-                    }
-                    part.summary = Some(format!(
-                        "Step finished: {} ({})",
-                        reason,
-                        summary_parts.join("/")
-                    ));
-                    part.tokens = Some(t);
-                } else {
-                    part.summary = Some(format!("Step finished: {}", reason));
-                }
-            } else {
-                part.summary = Some(format!("Step finished: {}", reason));
-            }
-        }
-
-        // ============ SubtaskPart ============
-        "subtask" => {
-            part.subtask_prompt = pick_str_opt(&data, &["prompt"]);
-            part.subtask_description = pick_str_opt(&data, &["description"]);
-            part.subtask_agent = pick_str_opt(&data, &["agent"]);
-            part.subtask_model = pick_first(&data, &["model"]).cloned();
-            part.subtask_command = pick_str_opt(&data, &["command"]);
-            part.summary = Some(
-                part.subtask_description
-                    .clone()
-                    .or_else(|| {
-                        part.subtask_prompt
-                            .as_ref()
-                            .map(|p| truncate_chars(p, 40))
-                    })
-                    .unwrap_or_else(|| "[subtask]".to_string()),
-            );
-        }
-
-        // ============ RetryPart ============
-        "retry" => {
-            part.retry_attempt = pick_i64(&data, &["attempt"]);
-            let err_obj = pick_first(&data, &["error"]);
-            part.retry_error = as_string_or_undef(err_obj);
-            part.retry_time = pick_i64(&data, &["time.created"]);
-            let attempt_str = part
-                .retry_attempt
-                .map(|a| a.to_string())
-                .unwrap_or_else(|| "?".to_string());
-            let error_str = part
-                .retry_error
-                .as_deref()
-                .map(|s| truncate_chars(s, 50))
-                .unwrap_or_else(|| "unknown error".to_string());
-            part.summary = Some(format!("Retry attempt {}: {}", attempt_str, error_str));
-        }
-
-        // ============ CompactionPart ============
-        "compaction" => {
-            part.compaction_auto = pick_bool(&data, &["auto"]);
-            part.compaction_overflow = pick_bool(&data, &["overflow"]);
-            part.summary = Some(if part.compaction_auto == Some(false) {
-                "手动压缩".to_string()
-            } else if part.compaction_overflow == Some(true) {
-                "压缩（溢出）".to_string()
-            } else {
-                "自动压缩".to_string()
-            });
-        }
-
-        _ => {
-            // Unknown part type — leave with base fields only
-        }
-    }
-
-    part
+    crate::compat::part_shape::map_part(
+        crate::compat::part_shape::PartMeta {
+            id: row_id,
+            message_id: row_message_id,
+            session_id: row_session_id,
+            data_size: row_data.len() as i64,
+        },
+        &data,
+    )
 }
 
 // ─── Row mappers ──────────────────────────────────────────────────────────
@@ -1096,4 +694,84 @@ pub async fn messages_search(
     })
     .await
     .unwrap_or_else(|e| IpcResult::err(format!("thread error: {}", e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::parse_part_data;
+
+    /// v1 12 型：每型只断言「字段落在 DTO 的哪个槽位」，不重复 part_shape
+    /// 里的双形状细节；这里锁定的是 v1 行 id / message_id / data_size 契约。
+    #[test]
+    fn v1_parse_part_data_covers_all_twelve_types() {
+        let cases = [
+            (json!({"type": "text", "text": "正文"}), "text"),
+            (json!({"type": "reasoning", "text": "思考"}), "reasoning"),
+            (
+                json!({"type": "tool", "tool": "read", "callID": "c1", "state": {"status": "completed"}}),
+                "tool",
+            ),
+            (json!({"type": "file", "mime": "image/png", "filename": "a.png"}), "file"),
+            (json!({"type": "patch", "hash": "h", "files": ["a"]}), "patch"),
+            (json!({"type": "snapshot", "snapshot": "snap"}), "snapshot"),
+            (json!({"type": "agent", "name": "lead"}), "agent"),
+            (json!({"type": "step-start", "snapshot": "abc"}), "step-start"),
+            (json!({"type": "step-finish", "reason": "stop"}), "step-finish"),
+            (json!({"type": "subtask", "description": "子任务"}), "subtask"),
+            (json!({"type": "retry", "attempt": 1, "error": "boom"}), "retry"),
+            (json!({"type": "compaction", "auto": true}), "compaction"),
+        ];
+
+        for (data, expected_type) in cases {
+            let raw = data.to_string();
+            let part = parse_part_data("part_1", "msg_1", "ses_1", &raw);
+            assert_eq!(part.part_type, expected_type);
+            assert_eq!(part.id, "part_1");
+            assert_eq!(part.message_id, "msg_1");
+            assert_eq!(part.session_id, "ses_1");
+            assert_eq!(part.data_size, raw.len() as i64);
+            assert!(part.summary.is_some(), "{expected_type} 必须有可读摘要");
+        }
+    }
+
+    #[test]
+    fn v1_step_finish_keeps_total_none_for_ipc_compatibility() {
+        let part = parse_part_data(
+            "p",
+            "m",
+            "s",
+            &json!({
+                "type": "step-finish",
+                "reason": "stop",
+                "tokens": {"input": 3, "output": 1, "cache": {"read": 2, "write": 0}}
+            })
+            .to_string(),
+        );
+        let tokens = part.tokens.expect("tokens mapped");
+        assert_eq!(tokens.cache_read, 2);
+        assert_eq!(tokens.total, None, "v1 的 total 由渲染端自行相加");
+    }
+
+    #[test]
+    fn v1_unknown_type_and_malformed_rows_do_not_panic() {
+        let unknown = parse_part_data(
+            "p",
+            "m",
+            "s",
+            &json!({"type": "future", "payload": {"x": 1}}).to_string(),
+        );
+        assert_eq!(unknown.part_type, "future");
+        assert!(unknown.metadata.is_some(), "未知类型透传原始 JSON");
+
+        // v1 缺 type / 非法 JSON 仍按 text 兜底（1.4.x 行为不变）。
+        let missing_type = parse_part_data("p", "m", "s", &json!({"text": "旧行"}).to_string());
+        assert_eq!(missing_type.part_type, "text");
+        assert_eq!(missing_type.text.as_deref(), Some("旧行"));
+
+        let broken = parse_part_data("p", "m", "s", "{not json");
+        assert_eq!(broken.part_type, "text");
+        assert!(broken.text.is_none());
+    }
 }

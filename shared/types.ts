@@ -36,6 +36,32 @@ export interface SchemaInfoDTO {
   unsupportedReason: string | null
 }
 
+// 历史数据可见性提示（dashboard:older-data，1.5.0 T2-2 方案 B）
+export interface OlderDataInfo {
+  hasOlderData: boolean
+  earliestDate: string | null
+}
+
+// 上游 DB 兼容巡检结果（database:compat-report，1.5.0 T2-1）
+export type ContentSource = 'inline' | 'sessionPart' | 'mixed' | 'unknown'
+export type CompatSeverity = 'info' | 'warn' | 'high'
+
+export interface CompatWarning {
+  code: string
+  severity: CompatSeverity
+  message: string
+  hint: string | null
+}
+
+export interface CompatReport {
+  mode: SchemaMode
+  hasSessionPart: boolean
+  contentSource: ContentSource
+  warnings: CompatWarning[]
+  elapsedMs: number
+  checkedAt: number
+}
+
 // Database health info returned by database:health
 export interface HealthInfo {
   ok: boolean;
@@ -329,10 +355,16 @@ export interface PartDTO {
   retryAttempt?: number;
   retryError?: string;
   retryTime?: number;
+  /** canonical `error.statusCode`；`retryError` 仍是字符串，保持旧前端兼容 */
+  retryStatusCode?: number;
+  /** canonical `error.isRetryable`；缺失表示上游未记录 */
+  retryRetryable?: boolean;
 
   // CompactionPart
   compactionAuto?: boolean;
   compactionOverflow?: boolean;
+  /** 新版本 compaction 的 `tail_start_id`（保留对话起点） */
+  compactionTailStartId?: string;
 }
 
 // Cleanup DTOs

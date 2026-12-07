@@ -473,6 +473,8 @@ pub fn open(
     *lock = Some(pool);
     drop(lock);
     crate::commands::fork_stats::invalidate_cache();
+    // 换库后 event 骨架缓存必须失效：它按 session_id 索引，跨库会串数据。
+    crate::compat::event_parts::invalidate_cache();
     Ok(abs_path_str)
 }
 
@@ -488,6 +490,7 @@ pub fn close(
     state.clear_schema();
     state.clear_detected_schema();
     crate::commands::fork_stats::invalidate_cache();
+    crate::compat::event_parts::invalidate_cache();
     Ok(())
 }
 

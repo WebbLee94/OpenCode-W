@@ -7,13 +7,9 @@
 //!  "state":{"status":"completed","input":{...},"content":[{"type":"text","text":"..."}]}}
 //! ```
 //!
-//! 映射规则（实施计划 TASK-012 / TASK-013）：
-//!
-//! | v2 块 | 输出 |
-//! | --- | --- |
-//! | `text` / `reasoning` | 直接映射 `text` / `summary` / `time` |
-//! | `tool` | `callID = id`、`tool = name`、`state = {status,input,output,error,title}` |
-//! | 其它（含未来新增） | 原样透传到 `metadata`，`type` 保留原始字符串，不 panic |
+//! 12 种 Part 的字段映射统一由 [`super::part_shape`] 提供（v1 / v2 / event
+//! 共用），本模块只负责「消息级」组装：合成 ID、`data.text` 兜底、以及
+//! v2 没有独立分片的 `step-finish`。
 //!
 //! 合成 ID 为 `<message_id>:<6 位序号>`（字典序 = 实际顺序），合成的
 //! `step-finish` 用 `<message_id>:step-finish`，因此永远排在内容块之后。
@@ -24,13 +20,27 @@
 use serde_json::Value;
 
 use crate::commands::messages::PartDTOOut;
-use crate::models::dto::{PartTimeRange, PartTokens};
+use crate::models::dto::PartTokens;
 
-/// 摘要长度上限，与 v1 `parse_part_data` 一致。
-const SUMMARY_LIMIT: usize = 200;
+use super::part_shape::{self, PartMeta, SUMMARY_LIMIT};
 
-/// 前端 `toolState` 白名单（未知状态只保留在 `status` 里）。
-const KNOWN_TOOL_STATES: [&str; 4] = ["pending", "running", "completed", "error"];
+/// 消息级组装选项。
+///
+/// `synthesize_step_finish` 为 false 时不再补 v2 的合成 step-finish：消息详情
+/// 接入 event 适配器后，event 已经提供了该消息的 step-finish，保留合成会
+/// 出现两个「步骤结束」气泡（ADR 0014）。
+#[derive(Debug, Clone, Copy)]
+pub struct MapOptions {
+    pub synthesize_step_finish: bool,
+}
+
+impl Default for MapOptions {
+    fn default() -> Self {
+        Self {
+            synthesize_step_finish: true,
+        }
+    }
+}
 
 /// 把一条 v2 消息翻译成逻辑内容块列表。
 ///
@@ -39,45 +49,79 @@ const KNOWN_TOOL_STATES: [&str; 4] = ["pending", "running", "completed", "error"
 ///   / `compaction` 消息就是这样存的）合成一个 `text` 块，保持与 v1
 ///   「用户文本在 part 里」一致的内容块口径；
 /// - `assistant` 消息额外合成一个 `step-finish` 逻辑块（v2 没有该分片）。
+#[allow(dead_code)]
 pub fn map_message(
     message_id: &str,
     session_id: &str,
     message_type: &str,
     data: &Value,
 ) -> Vec<PartDTOOut> {
+    map_message_with_blocks(
+        message_id,
+        session_id,
+        message_type,
+        data,
+        super::content::inline_blocks(data).as_slice(),
+    )
+}
+
+/// 与 [`map_message`] 相同，但内容块由调用方通过统一取块层
+/// （[`super::content::resolve_blocks`]）提供。
+///
+/// - `blocks` 非空时逐块映射（session_part 或内联 content[]）；
+/// - `blocks` 为空时退回 `data.text` 合成一个 text 块（用户消息路径）；
+/// - assistant 消息额外合成 `step-finish`（token/cost 挂在 `data` 上）。
+///
+/// 这是「默认语义」：fork 指纹等既有调用点必须保持与 1.4.x 完全一致。
+pub fn map_message_with_blocks(
+    message_id: &str,
+    session_id: &str,
+    message_type: &str,
+    data: &Value,
+    blocks: &[Value],
+) -> Vec<PartDTOOut> {
+    map_message_with_blocks_opts(
+        message_id,
+        session_id,
+        message_type,
+        data,
+        blocks,
+        MapOptions::default(),
+    )
+}
+
+/// [`map_message_with_blocks`] 的可配置版本，仅供消息详情展示使用。
+pub fn map_message_with_blocks_opts(
+    message_id: &str,
+    session_id: &str,
+    message_type: &str,
+    data: &Value,
+    blocks: &[Value],
+    options: MapOptions,
+) -> Vec<PartDTOOut> {
     let mut parts = Vec::new();
 
-    match data.get("content").and_then(Value::as_array) {
-        Some(blocks) => {
-            for (index, block) in blocks.iter().enumerate() {
-                parts.push(map_block(
-                    message_id,
-                    session_id,
-                    index + 1,
-                    block,
-                ));
-            }
+    if !blocks.is_empty() {
+        for (index, block) in blocks.iter().enumerate() {
+            parts.push(map_block(message_id, session_id, index + 1, block));
         }
-        None => {
-            if let Some(text) = data.get("text").and_then(Value::as_str) {
-                if !text.is_empty() {
-                    let mut part = PartDTOOut::new(
-                        &synthetic_id(message_id, 1),
-                        message_id,
-                        session_id,
-                        String::from("text"),
-                        data_size(None),
-                    );
-                    part.text = Some(text.to_string());
-                    part.summary = truncate_with_ellipsis(text, SUMMARY_LIMIT);
-                    part.time = time_range(data.get("time"));
-                    parts.push(part);
-                }
-            }
+    } else if let Some(text) = data.get("text").and_then(Value::as_str) {
+        if !text.is_empty() {
+            let mut part = PartDTOOut::new(
+                &synthetic_id(message_id, 1),
+                message_id,
+                session_id,
+                String::from("text"),
+                data_size(None),
+            );
+            part.text = Some(text.to_string());
+            part.summary = part_shape::truncate_with_ellipsis(text, SUMMARY_LIMIT);
+            part.time = part_shape::time_range(data.get("time"));
+            parts.push(part);
         }
     }
 
-    if message_type == "assistant" {
+    if message_type == "assistant" && options.synthesize_step_finish {
         parts.push(step_finish(message_id, session_id, data));
     }
 
@@ -87,16 +131,20 @@ pub fn map_message(
 /// 消息正文（`MessageDetailDTO.content`）：拼接 `content[]` 的 text 块，
 /// 否则退回 `data.text`，最后兜底整段 JSON —— 与原 v1 的「尽量给出可读正文」
 /// 语义一致。
+#[allow(dead_code)]
 pub fn message_text(data: &Value) -> String {
-    if let Some(blocks) = data.get("content").and_then(Value::as_array) {
-        let texts: Vec<&str> = blocks
-            .iter()
-            .filter(|block| block_type(block) == Some("text"))
-            .filter_map(|block| block.get("text").and_then(Value::as_str))
-            .collect();
-        if !texts.is_empty() {
-            return texts.join("\n\n");
-        }
+    message_text_from_blocks(data, super::content::inline_blocks(data).as_slice())
+}
+
+/// 与 [`message_text`] 相同，但正文块由统一取块层提供。
+pub fn message_text_from_blocks(data: &Value, blocks: &[Value]) -> String {
+    let texts: Vec<&str> = blocks
+        .iter()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .collect();
+    if !texts.is_empty() {
+        return texts.join("\n\n");
     }
     if let Some(text) = data.get("text").and_then(Value::as_str) {
         return text.to_string();
@@ -105,107 +153,31 @@ pub fn message_text(data: &Value) -> String {
 }
 
 fn map_block(message_id: &str, session_id: &str, index: usize, block: &Value) -> PartDTOOut {
-    let block_type = block_type(block).unwrap_or("unknown");
-    let id = synthetic_id(message_id, index);
-    let size = data_size(Some(block));
-
-    match block_type {
-        "text" => {
-            let mut part = PartDTOOut::new(&id, message_id, session_id, String::from("text"), size);
-            let text = block
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            part.summary = truncate_with_ellipsis(&text, SUMMARY_LIMIT);
-            part.text = if text.is_empty() { None } else { Some(text) };
-            part.synthetic = bool_field(block, "synthetic");
-            part.ignored = bool_field(block, "ignored");
-            part.time = time_range(block.get("time"));
-            part
-        }
-        "reasoning" => {
-            let mut part =
-                PartDTOOut::new(&id, message_id, session_id, String::from("reasoning"), size);
-            let text = block
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            part.summary = truncate_with_ellipsis(&text, SUMMARY_LIMIT);
-            part.text = if text.is_empty() { None } else { Some(text) };
-            part.time = time_range(block.get("time"));
-            part
-        }
-        "tool" => map_tool(&id, message_id, session_id, block, size),
-        // 未知块类型（包含 v2 未来新增类型）：透传原始 JSON，绝不 panic。
-        other => {
-            let mut part =
-                PartDTOOut::new(&id, message_id, session_id, other.to_string(), size);
-            part.summary = Some(format!("[{other}]"));
-            part.metadata = Some(block.clone());
-            part
-        }
-    }
-}
-
-fn map_tool(
-    id: &str,
-    message_id: &str,
-    session_id: &str,
-    block: &Value,
-    size: i64,
-) -> PartDTOOut {
-    let mut part = PartDTOOut::new(id, message_id, session_id, String::from("tool"), size);
-
-    part.tool_name = Some(
-        block
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-    );
-    // v2 用 `id` 表示 call id；v1 是 `callID`。
-    part.call_id = non_empty(block.get("id").and_then(Value::as_str));
-    part.summary = Some(
-        part.tool_name
-            .clone()
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| String::from("[tool]")),
-    );
-
-    let Some(state) = block.get("state").filter(|state| state.is_object()) else {
-        // 字段缺失也要能展示：按 v1 默认状态处理。
-        part.status = Some(String::from("completed"));
-        part.tool_state = Some(String::from("completed"));
-        return part;
-    };
-
-    let status = state
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("completed");
-    part.status = Some(status.to_string());
-    if KNOWN_TOOL_STATES.contains(&status) {
-        part.tool_state = Some(status.to_string());
-    }
-
-    part.input = state.get("input").and_then(as_string);
-    part.output = tool_output(state.get("content"));
-    part.error = state.get("error").and_then(as_string);
-    part.title = non_empty(state.get("title").and_then(Value::as_str));
-    part.metadata = block
-        .get("metadata")
-        .or_else(|| state.get("metadata"))
-        .filter(|meta| !meta.is_null())
-        .cloned();
-    part.time = time_range(state.get("time")).or_else(|| time_range(block.get("time")));
-
-    part
+    part_shape::map_part_v2(
+        PartMeta {
+            id: &synthetic_id(message_id, index),
+            message_id,
+            session_id,
+            data_size: data_size(Some(block)),
+        },
+        block,
+    )
 }
 
 /// 合成的 `step-finish` 逻辑块：v2 把 token/cost 挂在 assistant 消息上，
 /// 没有独立分片，这里按 v1 语义补齐 `tokens` / `cost` / `reason`。
+///
+/// 公开给消息详情：event 补丁**实际**没能插入 step-finish 时（载荷被裁剪 /
+/// 回查失败），由详情回退到这一个合成块，避免「索引说有、apply 失败、
+/// 结果两边都没有」。
+pub(crate) fn synthetic_step_finish(
+    message_id: &str,
+    session_id: &str,
+    data: &Value,
+) -> PartDTOOut {
+    step_finish(message_id, session_id, data)
+}
+
 fn step_finish(message_id: &str, session_id: &str, data: &Value) -> PartDTOOut {
     let mut part = PartDTOOut::new(
         &format!("{message_id}:step-finish"),
@@ -223,7 +195,7 @@ fn step_finish(message_id: &str, session_id: &str, data: &Value) -> PartDTOOut {
     part.reason = Some(reason.clone());
     part.status = Some(reason.clone());
     part.cost = data.get("cost").and_then(Value::as_f64);
-    part.time = time_range(data.get("time"));
+    part.time = part_shape::time_range(data.get("time"));
 
     match data.get("tokens").filter(|tokens| tokens.is_object()) {
         Some(tokens) => {
@@ -272,51 +244,8 @@ fn step_finish(message_id: &str, session_id: &str, data: &Value) -> PartDTOOut {
     part
 }
 
-fn block_type(block: &Value) -> Option<&str> {
-    block.get("type").and_then(Value::as_str)
-}
-
 pub fn synthetic_id(message_id: &str, index: usize) -> String {
     format!("{message_id}:{index:06}")
-}
-
-/// `state.content` 是内容块数组（通常只有 text），拼接成可展示文本。
-fn tool_output(content: Option<&Value>) -> Option<String> {
-    match content {
-        Some(Value::String(text)) => non_empty(Some(text.as_str())),
-        Some(Value::Array(blocks)) => {
-            let texts: Vec<&str> = blocks
-                .iter()
-                .filter_map(|block| block.get("text").and_then(Value::as_str))
-                .collect();
-            if texts.is_empty() {
-                None
-            } else {
-                Some(texts.join("\n"))
-            }
-        }
-        Some(other) if !other.is_null() => as_string(other),
-        _ => None,
-    }
-}
-
-/// v1 `asString` 语义：字符串原样，其它序列化为 JSON。
-fn as_string(value: &Value) -> Option<String> {
-    match value {
-        Value::Null => None,
-        Value::String(text) => non_empty(Some(text.as_str())),
-        other => Some(
-            serde_json::to_string_pretty(other).unwrap_or_else(|_| String::from("[无法序列化]")),
-        ),
-    }
-}
-
-fn bool_field(value: &Value, key: &str) -> Option<bool> {
-    value.get(key).and_then(Value::as_bool).filter(|flag| *flag)
-}
-
-fn non_empty(value: Option<&str>) -> Option<String> {
-    value.filter(|text| !text.is_empty()).map(str::to_string)
 }
 
 fn data_size(block: Option<&Value>) -> i64 {
@@ -324,34 +253,6 @@ fn data_size(block: Option<&Value>) -> i64 {
         .and_then(|block| serde_json::to_string(block).ok())
         .map(|json| json.len() as i64)
         .unwrap_or(0)
-}
-
-/// v2 时间戳字段名是 `created` / `completed`，v1 是 `start` / `end`。
-fn time_range(value: Option<&Value>) -> Option<PartTimeRange> {
-    let value = value.filter(|value| value.is_object())?;
-    let start = value
-        .get("start")
-        .or_else(|| value.get("created"))
-        .and_then(Value::as_i64);
-    let end = value
-        .get("end")
-        .or_else(|| value.get("completed"))
-        .and_then(Value::as_i64);
-    if start.is_none() && end.is_none() {
-        return None;
-    }
-    Some(PartTimeRange { start, end })
-}
-
-fn truncate_with_ellipsis(text: &str, max: usize) -> Option<String> {
-    if text.is_empty() {
-        return None;
-    }
-    if text.chars().count() > max {
-        let truncated: String = text.chars().take(max).collect();
-        return Some(format!("{truncated}..."));
-    }
-    Some(text.to_string())
 }
 
 #[cfg(test)]

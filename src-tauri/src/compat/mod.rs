@@ -29,7 +29,11 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::models::dto::SessionShareDTO;
 use crate::schema::{self, SchemaInfo, SchemaMode};
 
+pub mod compat_report;
+pub mod content;
+pub mod event_parts;
 pub mod messages;
+pub mod part_shape;
 pub mod parts;
 pub mod todos;
 pub mod write;
@@ -218,8 +222,71 @@ pub(crate) mod test_support {
         conn
     }
 
+    /// 内存里的新版 v2 库：在 v2 schema 上追加 `session_part` 表。
+    /// 列与 1.5.0 T0-1 真库采样一致（PK + 两个 CASCADE FK）。
+    pub fn v2_parts() -> Connection {
+        let conn = v2_fresh();
+        conn.execute_batch(fixtures::session_part_schema())
+            .expect("session_part schema applies");
+        conn
+    }
+
+    /// 内存里的 v2 库 + 冻结 `event` 日志（display-only 适配器测试用）。
+    pub fn v2_events() -> Connection {
+        let conn = v2_fresh();
+        conn.execute_batch(fixtures::event_schema())
+            .expect("event schema applies");
+        conn
+    }
+
+    /// 插入一条 `event_sequence` 行（event 的外键目标）。
+    pub fn insert_event_sequence(conn: &Connection, aggregate_id: &str, seq: i64) {
+        conn.execute(
+            "INSERT INTO event_sequence (aggregate_id, seq, owner_id) VALUES (?1, ?2, NULL)",
+            rusqlite::params![aggregate_id, seq],
+        )
+        .expect("event_sequence inserts");
+    }
+
+    /// 插入一条 `event` 行。
+    pub fn insert_event(
+        conn: &Connection,
+        id: &str,
+        aggregate_id: &str,
+        seq: i64,
+        kind: &str,
+        data: &str,
+    ) {
+        conn.execute(
+            "INSERT INTO event (id, aggregate_id, seq, type, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![id, aggregate_id, seq, kind, data],
+        )
+        .expect("event inserts");
+    }
+
+    /// 插入一条 `session_part` 行（取块测试用）。
+    pub fn insert_session_part(
+        conn: &Connection,
+        message_id: &str,
+        session_id: &str,
+        ordinal: i64,
+        part_type: &str,
+        data: &str,
+    ) {
+        conn.execute(
+            "INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data)
+             VALUES (?1, ?2, ?3, ?4, NULL, 100, 100, ?5)",
+            rusqlite::params![message_id, session_id, ordinal, part_type, data],
+        )
+        .expect("session_part inserts");
+    }
+
     /// 建立与 `db::open` 等价的兼容上下文（含 `session` TEMP VIEW）。
+    ///
+    /// 同时清空 event 适配器的会话级骨架缓存：测试里多个内存库会复用同一批
+    /// session id，缓存不失效会读到上一个夹具的数据。
     pub fn open_env(conn: &Connection) -> SchemaInfo {
+        super::event_parts::invalidate_cache();
         let info = schema::detect(conn).expect("schema detects");
         schema::apply_session_view(conn, &info).expect("session view applies");
         info
