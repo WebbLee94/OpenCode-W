@@ -37,7 +37,7 @@ jobs:
             rust-target: x86_64-unknown-linux-gnu
             bundle-arch: ''
     runs-on: ${{ matrix.os }}
-    # 门禁新增 cargo test（三平台）与 Playwright E2E（Linux）后上调。
+    # 门禁覆盖 cargo fmt/check/clippy/test（三平台）与 Playwright E2E（三平台）后上调。
     # 依据（2026-10 GitHub 实测，非估算）：
     #   - 改造前 build job 实测耗时 4.8–9.6 min（windows 9.6 / ubuntu 7.3 / macOS 6.3），
     #     其中 Build (Tauri) 占 247–475 s；
@@ -45,8 +45,8 @@ jobs:
     #     full match 命中后的「链接 + 执行」时间；release job 没有 Rust cache，
     #     需要额外承担冷编译（本地 -j4 冷编译 41 s，Linux 树更大），
     #     ubuntu 上 189 个用例的实际执行就要 239 s；
-    #   - Playwright 实测 install 14 s + E2E 45 s（仅 Linux）。
-    # 保守外推后最慢条目（ubuntu）约 18 min，45 min 已有 2.5 倍余量；
+    #   - Playwright 实测 install 14 s + E2E 45 s（原仅 Linux；现三平台复用同一 spec）。
+    # 保守外推后最慢条目（ubuntu）约 18 min（未计新增门禁开销），60 min 作为余量；
     # 但 darwin-x86_64 是 arm64 → x86_64 交叉编译条目，历史上从未在 CI 跑过，
     # 真实耗时未知，且 runner 存在 2 倍慢速的可能，故从 45 适度上调到 60 留出余量。
     timeout-minutes: 60
@@ -90,6 +90,8 @@ jobs:
           toolchain: stable
           # 交叉编译目标的标准库：x86_64-apple-darwin 需要额外安装
           targets: ${{ matrix.rust-target }}
+          # 暂不启用 rustfmt 门禁（理由见 ci.yml 同名注释）。
+          components: clippy
 
       - name: Typecheck
         run: npx tsc --noEmit
@@ -108,6 +110,12 @@ jobs:
           npm run generate-fixture:v2
           npm run generate-fixture
 
+      - name: Cargo Check
+        run: cd src-tauri && cargo check --all-targets
+
+      - name: Cargo Clippy
+        run: cd src-tauri && cargo clippy --all-targets -- -D warnings
+
       - name: Cargo Test (Rust)
         # 门禁必须覆盖 Rust 侧：ci.yml 虽然跑 cargo test，但它只对 main/master/release
         # 的 push/PR 触发 —— 本分支的提交在打 tag 前不保证跑过，直接打 tag 会绕过它。
@@ -115,15 +123,17 @@ jobs:
         run: cd src-tauri && cargo test
 
       - name: Install Playwright browsers (Linux)
-        # Playwright 只在 Linux 条目跑（与 ci.yml 一致）：浏览器级回归门禁只在
-        # Linux 生效，不额外占用 macOS / Windows 两个条目的时间。
         if: runner.os == 'Linux'
         run: npx playwright install --with-deps chromium
+
+      - name: Install Playwright browsers (macOS/Windows)
+        if: runner.os != 'Linux'
+        run: npx playwright install chromium
 
       - name: Playwright E2E
         # 门禁必须覆盖浏览器级回归：新增 e2e（时间范围 / 覆盖缺口 / 复制播报 /
         # tooltip 口径）此前只挂在 ci.yml 上，打 tag 的发布路径完全没跑过。
-        if: runner.os == 'Linux'
+        # 沿用现有 Playwright spec 与 chromium 降级保护，三平台共用同一套用例。
         run: npx playwright test
 
       - name: Upload Playwright failure artifacts

@@ -1,0 +1,43 @@
+name: DB Compatibility Smoke
+
+# 注意：GitHub 托管 runner 访问不到本地真库，OPENCODE_DB_PATH 未配置或指向
+# 的文件不存在时脚本按「跳过」（exit 2 → 0）处理；要产生真实巡检结论需要
+# 指向真库的自托管 runner 或上传脱敏 fixture，见 13 号实施计划遗留说明。
+
+on:
+  schedule:
+    - cron: '0 3 * * 1' # 每周一 03:00 UTC
+  workflow_dispatch:
+
+# 只读巡检：最小权限。
+permissions:
+  contents: read
+
+jobs:
+  smoke-compat:
+    name: Upstream DB compatibility smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run compatibility smoke
+        id: smoke
+        env:
+          OPENCODE_DB_PATH: ${{ vars.OPENCODE_DB_PATH }}
+        run: |
+          set +e
+          node --experimental-sqlite scripts/smoke-compat.mjs
+          status=$?
+          set -e
+          echo "smoke_exit_code=$status" >> "$GITHUB_OUTPUT"
+          if [ "$status" -eq 2 ]; then
+            echo "::notice::OPENCODE_DB_PATH 未配置或数据库不可用，巡检跳过"
+            exit 0
+          fi
+          exit "$status"

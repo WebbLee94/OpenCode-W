@@ -37,6 +37,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable
+          # 暂不启用 rustfmt 门禁：仓库现存代码尚未全量通过 cargo fmt（审查发现
+          # build.rs 等数十处历史差异），引入 --check 会直接红。待单独完成一次
+          # 全量格式化后再补该门禁。
+          components: clippy
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
@@ -64,8 +68,12 @@ jobs:
         if: runner.os == 'Linux'
         run: npx playwright install --with-deps chromium
 
+      - name: Install Playwright browsers (macOS/Windows)
+        if: runner.os != 'Linux'
+        run: npx playwright install chromium
+
       - name: Playwright E2E
-        if: runner.os == 'Linux'
+        # 沿用现有 Playwright spec 与 chromium 降级保护，三平台共用同一套用例。
         run: npx playwright test
 
       - name: Upload Playwright failure artifacts
@@ -78,6 +86,9 @@ jobs:
             playwright-report/
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Cargo Check
+        run: cd src-tauri && cargo check --all-targets
 
       - name: Cargo Clippy
         run: cd src-tauri && cargo clippy --all-targets -- -D warnings
