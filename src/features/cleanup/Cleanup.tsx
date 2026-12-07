@@ -444,7 +444,7 @@ function Cleanup() {
             <div className="text-2xl font-bold text-orange-700">{formatNumber(summary?.messageCount ?? 0)}</div>
           </div>
           <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
-            <div className="text-sm text-yellow-600 mb-1">共 Part</div>
+            <div className="text-sm text-yellow-600 mb-1">消息行数</div>
             <div className="text-2xl font-bold text-yellow-700">{formatNumber(summary?.partCount ?? 0)}</div>
           </div>
           <div className="bg-purple-50 border border-purple-200 rounded-lg p-4">
@@ -603,7 +603,7 @@ function Cleanup() {
                 <span className="font-medium text-gray-900">{formatNumber(result.deletedMessages)}</span>
               </div>
               <div className="flex justify-between text-sm">
-                <span className="text-gray-600">删除 Part 数</span>
+                <span className="text-gray-600">删除消息行数</span>
                 <span className="font-medium text-gray-900">{formatNumber(result.deletedParts)}</span>
               </div>
               <div className="flex justify-between text-sm">
@@ -678,7 +678,7 @@ function Cleanup() {
                 <span className="font-medium text-gray-900">{formatNumber(summary?.messageCount ?? 0)} 条</span>
               </div>
               <div className="flex justify-between text-sm mb-2">
-                <span className="text-gray-600">关联 Part</span>
+                <span className="text-gray-600">关联消息行数</span>
                 <span className="font-medium text-gray-900">{formatNumber(summary?.partCount ?? 0)} 个</span>
               </div>
               <div className="flex justify-between text-sm">

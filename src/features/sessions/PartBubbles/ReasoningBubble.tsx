@@ -1,37 +1,49 @@
-import { useState } from 'react'
-import type { PartDTO } from '../../../../shared/types'
-import PartBubbleShell from './PartBubbleShell'
+import { Brain } from 'lucide-react'
+import { formatLargeNumber, formatNumber } from '../../../lib/format'
+import { PartRow } from './PartBubbleShell'
+import type { PartBubbleProps } from './partProps'
 
-const REASONING_PREVIEW = 200
+function durationLabel(part: PartBubbleProps['part']): string | undefined {
+  const start = part.time?.start
+  const end = part.time?.end
+  if (start === undefined || end === undefined || end < start) return undefined
+  const ms = end - start
+  if (ms < 1000) return `${ms}ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`
+  return `${Math.round(ms / 60_000)}min`
+}
 
-export default function ReasoningBubble({ part }: { part: PartDTO }) {
-  const [expanded, setExpanded] = useState(false)
+/** 思考段只有时长和 token 两个有用信号；字符数对用户没有决策价值 */
+function tokenLabel(part: PartBubbleProps['part']): string | undefined {
+  if (!part.tokens) return undefined
+  const total = (part.tokens.input ?? 0)
+    + (part.tokens.output ?? 0)
+    + (part.tokens.reasoning ?? 0)
+    + (part.tokens.cache_read ?? 0)
+    + (part.tokens.cache_write ?? 0)
+  if (total <= 0) return undefined
+  return `${total >= 10_000 ? formatLargeNumber(total) : formatNumber(total)} tok`
+}
+
+/**
+ * 思考默认折叠成一行：用户多数时候只关心“想过”，需要时再展开原文。
+ * 无文本时不渲染（空思考没有信息量）。
+ */
+export default function ReasoningBubble({ part }: PartBubbleProps) {
   if (!part.text) return null
-  const isLong = part.text.length > REASONING_PREVIEW
-  const display = expanded || !isLong ? part.text : part.text.slice(0, REASONING_PREVIEW) + '…'
-
+  const meta = [durationLabel(part), tokenLabel(part)].filter(Boolean).join(' · ')
   return (
-    <PartBubbleShell
-      icon="🧠"
-      title="已思考"
-      variant="neutral"
-      collapsible={true}
+    <PartRow
+      icon={<Brain size={14} />}
+      title="思考"
+      meta={meta || undefined}
+      collapsible
       defaultExpanded={false}
+      expandLabel="思考内容"
     >
-      <div className="text-sm text-gray-700 whitespace-pre-wrap bg-white p-2 rounded border border-gray-100">
-        {display}
+      <div className="max-h-80 overflow-y-auto rounded border border-gray-100 bg-white p-2 text-sm text-gray-700 whitespace-pre-wrap break-words">
+        {part.text}
       </div>
-      {isLong && (
-        <button
-          onClick={() => setExpanded(!expanded)}
-          className="mt-1 text-xs text-brand-600 hover:text-brand-800"
-        >
-          {expanded ? '收起推理过程' : '展开推理过程'}
-        </button>
-      )}
-      {part.time?.start !== undefined && (
-        <div className="mt-1 text-xs text-gray-400">⏱ {part.time.start}ms</div>
-      )}
-    </PartBubbleShell>
+    </PartRow>
   )
 }

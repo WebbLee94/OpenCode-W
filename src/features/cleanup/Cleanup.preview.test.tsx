@@ -1,6 +1,6 @@
 /**
  * Cleanup 预览单测 —— 覆盖口径标签与大库加载态：
- *   - 预览汇总卡始终用 v1.3.5 的「共 Part」，不再向用户暴露 v2 口径措辞
+ *   - 预览汇总卡统一用「消息行数」，不再出现「共 Part」等旧措辞
  *   - v2 / 混合库均沿用 v1.3.5 的按会话比例估算，后端保证 partCount 口径
  *   - 后端返回的 v2 / legacy 字段不参与前端渲染，不出现分列明细
  *   - 预览请求期间按钮禁用、不重复触发，并明确告知用户可能需要数十秒
@@ -94,7 +94,7 @@ const V2_MIXED_PREVIEW = {
 }
 
 describe('Cleanup 预览口径与加载态', () => {
-  it('v2 预览也显示 v1.3.5 的「共 Part」，不出现「消息行数」', async () => {
+  it('v2 预览统一显示「消息行数」，不出现「共 Part」', async () => {
     invokeSafe.mockImplementation((channel: string) => {
       if (channel === IPC_CHANNELS.CLEANUP_PREVIEW) return Promise.resolve(PREVIEW)
       return Promise.resolve([])
@@ -104,12 +104,12 @@ describe('Cleanup 预览口径与加载态', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /下一步: 预览/ }))
 
-    await waitFor(() => expect(screen.getByText('共 Part')).toBeTruthy())
-    expect(screen.queryByText('消息行数')).toBeNull()
+    await waitFor(() => expect(screen.getByText('消息行数')).toBeTruthy())
+    expect(screen.queryByText('共 Part')).toBeNull()
     expect(screen.queryByText('共内容块')).toBeNull()
   })
 
-  it('v1 预览保持「共 Part」措辞', async () => {
+  it('v1 预览也统一为「消息行数」措辞', async () => {
     invokeSafe.mockImplementation((channel: string) => {
       if (channel === IPC_CHANNELS.CLEANUP_PREVIEW) return Promise.resolve(PREVIEW)
       return Promise.resolve([])
@@ -119,8 +119,8 @@ describe('Cleanup 预览口径与加载态', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /下一步: 预览/ }))
 
-    await waitFor(() => expect(screen.getByText('共 Part')).toBeTruthy())
-    expect(screen.queryByText('消息行数')).toBeNull()
+    await waitFor(() => expect(screen.getByText('消息行数')).toBeTruthy())
+    expect(screen.queryByText('共 Part')).toBeNull()
   })
 
   it('预览请求期间：按钮禁用、不重复触发，并提示大型数据库可能需要数十秒', async () => {
@@ -190,12 +190,12 @@ describe('Cleanup 摘要口径（P2-12）', () => {
     await waitFor(() => expect(screen.getByText('预览清理范围')).toBeTruthy())
 
     // 精确求和会算出 30；v1.3.5 的比例估算必须是 2 * (100/2) = 100
-    expect(summaryValue('共 Part')).toBe('100')
+    expect(summaryValue('消息行数')).toBe('100')
     expect(summaryValue('共消息')).toBe('30')
-    expect(screen.queryByText('消息行数')).toBeNull()
+    expect(screen.queryByText('共 Part')).toBeNull()
   })
 
-  it('v2-mixed：共 Part 与后端顶层 partCount 一致（44），不取消息数 30', async () => {
+  it('v2-mixed：消息行数与后端顶层 partCount 一致（44），不取消息数 30', async () => {
     invokeSafe.mockImplementation((channel: string) => {
       if (channel === IPC_CHANNELS.CLEANUP_PREVIEW) return Promise.resolve(V2_MIXED_PREVIEW)
       return Promise.resolve([])
@@ -207,8 +207,8 @@ describe('Cleanup 摘要口径（P2-12）', () => {
     await waitFor(() => expect(screen.getByText('预览清理范围')).toBeTruthy())
 
     // 顶层 partCount = v2.partCount(20) + legacy.partCount(24) = 44；
-    // 无排除时 5 * (44/5) = 44，与结果页「删除 Part 数」同源。
-    expect(summaryValue('共 Part')).toBe('44')
+    // 无排除时 5 * (44/5) = 44，与结果页「删除消息行数」同源。
+    expect(summaryValue('消息行数')).toBe('44')
     expect(summaryValue('共消息')).toBe('30')
   })
 
@@ -224,7 +224,7 @@ describe('Cleanup 摘要口径（P2-12）', () => {
     await waitFor(() => expect(screen.getByText('预览清理范围')).toBeTruthy())
 
     // v1 仍是按比例估算：2 * (100/2) = 100（与精确和 30 不同）
-    expect(summaryValue('共 Part')).toBe('100')
+    expect(summaryValue('消息行数')).toBe('100')
     expect(summaryValue('共消息')).toBe('30')
   })
 })
@@ -244,7 +244,7 @@ describe('Cleanup 预览不暴露数据形态（v1.3.5 呈现）', () => {
     expect(screen.queryByText('分列明细')).toBeNull()
     expect(screen.queryByText('v2 数据')).toBeNull()
     expect(screen.queryByText('旧版副本')).toBeNull()
-    expect(screen.queryByText('消息行数')).toBeNull()
+    expect(screen.queryByText('共 Part')).toBeNull()
     expect(screen.queryByText('内容块数')).toBeNull()
     expect(screen.queryByText('会话数')).toBeNull()
     expect(screen.queryByText('预计体积')).toBeNull()
@@ -252,7 +252,7 @@ describe('Cleanup 预览不暴露数据形态（v1.3.5 呈现）', () => {
     // 汇总卡保持 v1.3.5 的四项
     expect(screen.getByText('将删除会话')).toBeTruthy()
     expect(screen.getByText('共消息')).toBeTruthy()
-    expect(screen.getByText('共 Part')).toBeTruthy()
+    expect(screen.getByText('消息行数')).toBeTruthy()
     expect(screen.getByText('预计释放')).toBeTruthy()
   })
 
@@ -271,7 +271,7 @@ describe('Cleanup 预览不暴露数据形态（v1.3.5 呈现）', () => {
     // 汇总仍在
     expect(screen.getByText('将删除会话')).toBeTruthy()
     expect(screen.getByText('共消息')).toBeTruthy()
-    expect(screen.getByText('共 Part')).toBeTruthy()
+    expect(screen.getByText('消息行数')).toBeTruthy()
     expect(screen.getByText('预计释放')).toBeTruthy()
   })
 })

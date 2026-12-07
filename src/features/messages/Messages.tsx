@@ -11,7 +11,7 @@ import bash from 'highlight.js/lib/languages/bash'
 import sql from 'highlight.js/lib/languages/sql'
 import css from 'highlight.js/lib/languages/css'
 import html from 'highlight.js/lib/languages/xml'
-import { ArrowLeft, ChevronDown, ChevronRight, Loader2, Filter, Search, X, AlertTriangle } from 'lucide-react'
+import { ArrowLeft, ChevronDown, ChevronRight, Loader2, Filter, Search, X, AlertTriangle, Copy } from 'lucide-react'
 import type { MessageDTO, MessageDetailDTO, PartDTO, SearchResult, SearchIndexProgress, SearchIndexState, SearchIndexStatus } from '../../../shared/types'
 import { IPC_CHANNELS } from '../../../shared/ipc-channels'
 import { invokeSafe, isTauri } from '../../lib/ipc'
@@ -20,6 +20,8 @@ import { formatBytes, formatNumber, formatRelativeTime, formatDateTime, truncate
 import { useToast } from '../../hooks/useToast'
 import { useSchemaStatus } from '../datasource/useDataSource'
 import { RoleBadge, PartTypeBadge, StatusBadge, ROLE_CONFIG } from './badges'
+import { partSummary } from './partSummary'
+import { normalizeToolState } from '../../lib/partPresentation'
 import PaginationBar from '../../components/PaginationBar'
 
 // Register highlight.js languages
@@ -56,7 +58,9 @@ function getStoredPageSize(): number {
   return DEFAULT_PAGE_SIZE
 }
 
-type PartTypeFilter = 'all' | 'text' | 'tool' | 'reasoning'
+// Part 类型过滤是动态生成的：解析 Tab 必须覆盖 12 种（以及未知类型），
+// 固定四个筛选项会让 file/patch/compaction 等没法单独查看。
+type PartTypeFilter = string
 
 // ---------------------------------------------------------------------------
 // Sub-components
@@ -134,10 +138,10 @@ function ToolPartDetail({ part, onCopy }: { part: PartDTO; onCopy: (text: string
             <span className="text-gray-500 font-medium">Input:</span>
             <button
               onClick={() => onCopy(part.input || '')}
-              className="text-xs text-gray-400 hover:text-blue-600 flex items-center gap-1"
+              className="flex items-center gap-1 rounded text-xs text-gray-400 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
               title="复制输入"
             >
-              📋 复制
+              <Copy size={12} aria-hidden="true" /> 复制
             </button>
           </div>
           <pre className="mt-1 p-2 bg-gray-800 text-gray-100 rounded text-xs overflow-x-auto max-h-60 overflow-y-auto">
@@ -164,7 +168,7 @@ function ToolPartDetail({ part, onCopy }: { part: PartDTO; onCopy: (text: string
               className="text-xs text-gray-400 hover:text-blue-600 flex items-center gap-1 ml-auto"
               title="复制输出"
             >
-              📋 复制
+              <Copy size={12} aria-hidden="true" /> 复制
             </button>
           </div>
           <pre className="mt-1 p-2 bg-gray-800 text-gray-100 rounded text-xs overflow-x-auto max-h-60 overflow-y-auto whitespace-pre-wrap break-all">
@@ -196,7 +200,8 @@ function TokenBreakdown({ tokens }: { tokens: PartDTO['tokens'] }) {
 /** Collapsible reasoning text */
 function ReasoningDetail({ part }: { part: PartDTO }) {
   const [expanded, setExpanded] = useState(false)
-  const text = part.summary ?? ''
+  // v1/v2 都可能有 text；summary 只是兜底，不能因为 summary 为空就显示空块
+  const text = part.text || part.summary || ''
   return (
     <div className="ml-6 mt-2">
       <button
@@ -211,6 +216,23 @@ function ReasoningDetail({ part }: { part: PartDTO }) {
           {text}
         </div>
       )}
+    </div>
+  )
+}
+
+/** 通用 Part 明细：解析 Tab 要能看到任何类型的原始字段，未知类型也不空白 */
+function GenericPartDetail({ part }: { part: PartDTO }) {
+  let json = ''
+  try {
+    json = JSON.stringify(part, null, 2)
+  } catch {
+    json = String(part)
+  }
+  return (
+    <div className="ml-6 mt-2">
+      <pre className="max-h-80 max-w-full overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-all rounded border border-gray-200 bg-gray-100 p-2 text-xs">
+        {json}
+      </pre>
     </div>
   )
 }
@@ -440,6 +462,7 @@ function Messages() {
     setDetailLoading(true)
     setSelectedId(messageId)
     setExpandedParts(new Set())
+    setPartFilter('all')
     try {
       const result = await invokeSafe<MessageDetailDTO | null>(IPC_CHANNELS.MESSAGES_DETAIL, messageId)
       setDetail(result)
@@ -454,8 +477,18 @@ function Messages() {
   const filteredParts = useMemo(() => {
     if (!detail?.parts) return []
     if (partFilter === 'all') return detail.parts
-    return detail.parts.filter((p) => p.type === partFilter)
+    return detail.parts.filter((p) => (p.type as string) === partFilter)
   }, [detail, partFilter])
+
+  /** 当前消息实际出现的类型（含未知类型），作为筛选项，避免出现永远为空的按钮 */
+  const partTypes = useMemo(() => {
+    const seen: string[] = []
+    for (const part of detail?.parts ?? []) {
+      const type = part.type as string
+      if (!seen.includes(type)) seen.push(type)
+    }
+    return ['all', ...seen]
+  }, [detail])
 
   // ---- Toggle expanded part ----
   const togglePart = (partId: string) => {
@@ -477,9 +510,9 @@ function Messages() {
   const renderContent = () => {
     if (!detail) return null
 
-    // Error detection
-    const isError = detail.content?.toLowerCase().includes('error') &&
-      (detail.role === 'tool' || detail.content?.toLowerCase().includes('failed'))
+    // 工具失败只看结构化状态，不再用正文是否包含 "error" 猜测
+    const isError = detail.role === 'tool'
+      && (detail.parts ?? []).some(p => p.type === 'tool' && normalizeToolState(p) === 'error')
 
     if (isError) {
       return (
@@ -491,10 +524,10 @@ function Messages() {
                 navigator.clipboard.writeText(detail.content)
                 addToast('已复制到剪贴板', 'success')
               }}
-              className="text-xs text-gray-400 hover:text-blue-600 flex items-center gap-1"
+              className="flex items-center gap-1 rounded text-xs text-gray-400 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
               title="复制消息内容"
             >
-              📋 复制
+              <Copy size={12} aria-hidden="true" /> 复制
             </button>
           </div>
           <div className="p-4 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800 whitespace-pre-wrap">
@@ -514,10 +547,10 @@ function Messages() {
                 navigator.clipboard.writeText(detail.content)
                 addToast('已复制到剪贴板', 'success')
               }}
-              className="text-xs text-gray-400 hover:text-blue-600 flex items-center gap-1"
+              className="flex items-center gap-1 rounded text-xs text-gray-400 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
               title="复制消息内容"
             >
-              📋 复制
+              <Copy size={12} aria-hidden="true" /> 复制
             </button>
           </div>
           <div className="p-4 bg-brand-50 border border-brand-100 rounded-lg text-sm text-gray-800 whitespace-pre-wrap">
@@ -537,10 +570,10 @@ function Messages() {
               navigator.clipboard.writeText(detail.content)
               addToast('已复制到剪贴板', 'success')
             }}
-            className="text-xs text-gray-400 hover:text-blue-600 flex items-center gap-1"
+            className="flex items-center gap-1 rounded text-xs text-gray-400 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
             title="复制消息内容"
           >
-            📋 复制
+            <Copy size={12} aria-hidden="true" /> 复制
           </button>
         </div>
         <div className="p-4 bg-white border border-gray-200 rounded-lg">
@@ -554,19 +587,21 @@ function Messages() {
   return (
     <div className="flex flex-col h-full">
       {/* Top bar */}
-      <div className="flex items-center gap-3 px-4 py-3 bg-white border-b border-gray-200 shrink-0">
+      <div className="flex flex-wrap items-center gap-3 px-4 py-3 bg-white border-b border-gray-200 shrink-0">
         <button
           onClick={() => navigate('/sessions')}
-          className="flex items-center gap-1 text-sm text-gray-500 hover:text-gray-800 transition-colors"
+          className="flex items-center gap-1 text-sm text-gray-500 hover:text-gray-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
         >
           <ArrowLeft size={16} />
           返回会话列表
         </button>
         <div className="h-4 w-px bg-gray-300" />
-        <h1 className="text-sm font-semibold text-gray-900 truncate">
+        <h1 className="min-w-0 text-sm font-semibold text-gray-900 truncate">
           {sessionTitle || `Session ${sessionId?.slice(0, 8) ?? ''}`}
         </h1>
-        <span className="text-xs text-gray-400 font-mono">{sessionId}</span>
+        <span className="inline-block max-w-[160px] truncate text-xs text-gray-400 font-mono" title={sessionId}>
+          {sessionId}
+        </span>
 
         {/* Search bar */}
         <div className="ml-auto flex items-center gap-2">
@@ -794,14 +829,15 @@ function Messages() {
               {detail.parts.length > 0 && (
                 <div>
                   {/* Part filter */}
-                  <div className="flex items-center gap-2 mb-3">
+                  <div className="mb-3 flex flex-wrap items-center gap-2">
                     <Filter size={14} className="text-gray-400" />
                     <span className="text-xs text-gray-500 font-medium">Part 筛选:</span>
-                    {(['all', 'text', 'tool', 'reasoning'] as PartTypeFilter[]).map((f) => (
+                    {partTypes.map((f) => (
                       <button
                         key={f}
                         onClick={() => setPartFilter(f)}
-                        className={`px-2.5 py-1 text-xs rounded-full border transition-colors ${
+                        aria-pressed={partFilter === f}
+                        className={`px-2.5 py-1 text-xs rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 ${
                           partFilter === f
                             ? 'bg-brand-500 text-white border-brand-500'
                             : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'
@@ -815,9 +851,9 @@ function Messages() {
                     </span>
                   </div>
 
-                   {/* Part table */}
-                   <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
-                     <table className="w-full text-sm">
+                   {/* Part table：窄屏允许横向滚动，避免列被裁切 */}
+                   <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+                     <table className="w-full min-w-[420px] text-sm">
                        <thead className="bg-gray-50 border-b border-gray-200">
                          <tr>
                            <th className="text-left px-3 py-2 font-medium text-gray-500 text-xs w-36">类型</th>
@@ -828,21 +864,22 @@ function Messages() {
                        </thead>
                        <tbody>
                          {filteredParts.map((part) => {
-                           const isExpandable = part.type === 'tool' || part.type === 'reasoning' || part.type === 'step-finish'
+                           // 所有类型都可展开：已知类型给专用视图，未知类型给原始 JSON
                            const isExpanded = expandedParts.has(part.id)
                            return (
                              <tr key={part.id} className="border-b border-gray-100 last:border-b-0">
                                {/* Type */}
                                <td className="px-3 py-2">
                                  <div className="flex items-center gap-1">
-                                   {isExpandable && (
-                                     <button
-                                       onClick={() => togglePart(part.id)}
-                                       className="text-gray-400 hover:text-gray-600 transition-colors"
-                                     >
-                                       {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                                     </button>
-                                   )}
+                                   <button
+                                     onClick={() => togglePart(part.id)}
+                                     aria-expanded={isExpanded}
+                                     aria-controls={`part-detail-${part.id}`}
+                                     aria-label={isExpanded ? '收起 Part 明细' : '展开 Part 明细'}
+                                     className="rounded text-gray-400 transition-colors hover:text-gray-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+                                   >
+                                     {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                   </button>
                                    <PartTypeBadge type={part.type} />
                                  </div>
                                </td>
@@ -854,27 +891,21 @@ function Messages() {
 
                                {/* Summary */}
                                <td className="px-3 py-2 text-gray-600 text-xs max-w-xs truncate">
-                                 {part.type === 'tool' && part.toolName
-                                   ? part.toolName
-                                   : part.summary
-                                     ? truncateText(part.summary, 100)
-                                     : '-'}
+                                 {partSummary(part)}
                                </td>
 
                                {/* Copy button */}
                                <td className="px-3 py-2 text-center">
                                  <button
                                    onClick={() => {
-                                     const textToCopy = part.type === 'tool' && part.toolName
-                                       ? part.toolName
-                                       : part.summary || ''
-                                     navigator.clipboard.writeText(textToCopy)
+                                     navigator.clipboard.writeText(partSummary(part))
                                      addToast('已复制', 'success')
                                    }}
-                                   className="text-gray-400 hover:text-blue-600 transition-colors"
+                                   aria-label={`复制 ${part.type} 摘要`}
+                                   className="rounded text-gray-400 transition-colors hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
                                    title="复制"
                                  >
-                                   📋
+                                   <Copy size={12} aria-hidden="true" />
                                  </button>
                                </td>
                              </tr>
@@ -898,10 +929,19 @@ function Messages() {
                      if (!isExpanded) return null
 
                      return (
-                       <div key={`detail-${part.id}`}>
-                         {part.type === 'tool' && <ToolPartDetail part={part} onCopy={(text) => { navigator.clipboard.writeText(text); addToast('已复制', 'success') }} />}
-                         {part.type === 'step-finish' && <TokenBreakdown tokens={part.tokens} />}
-                         {part.type === 'reasoning' && <ReasoningDetail part={part} />}
+                       <div key={`detail-${part.id}`} id={`part-detail-${part.id}`}>
+                         {part.type === 'tool' ? (
+                           <ToolPartDetail part={part} onCopy={(text) => { navigator.clipboard.writeText(text); addToast('已复制', 'success') }} />
+                         ) : part.type === 'reasoning' ? (
+                           <ReasoningDetail part={part} />
+                         ) : part.type === 'step-finish' ? (
+                           <>
+                             <TokenBreakdown tokens={part.tokens} />
+                             <GenericPartDetail part={part} />
+                           </>
+                         ) : (
+                           <GenericPartDetail part={part} />
+                         )}
                        </div>
                      )
                    })}

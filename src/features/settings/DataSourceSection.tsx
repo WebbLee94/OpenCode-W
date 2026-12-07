@@ -16,11 +16,7 @@ import { Database, FolderOpen, FolderSync, Loader2 } from 'lucide-react'
 
 export function DataSourceSection() {
   const { connected: dbConnected, dbPath, dbSize } = useDataSource()
-  const {
-    derived: schema,
-    refresh,
-    reportUnsupported,
-  } = useSchemaStatus()
+  const { derived: schema, refresh, reportUnsupported } = useSchemaStatus()
   const [switching, setSwitching] = useState(false)
   const [switchError, setSwitchError] = useState<string | null>(null)
   const [revealing, setRevealing] = useState(false)

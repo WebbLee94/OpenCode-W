@@ -26,7 +26,12 @@ import {
   XCircle,
   type LucideIcon,
 } from 'lucide-react'
-import { deriveSchemaState, type DerivedSchemaState, type SchemaUiState } from '@/features/datasource/useSchemaInfo'
+import {
+  deriveSchemaState,
+  type DerivedSchemaState,
+  type SchemaChangeInfo,
+  type SchemaUiState,
+} from '@/features/datasource/useSchemaInfo'
 
 export interface DatabaseModeBadgeProps {
   /** 已归一化的状态；null 表示还没拿到任何信息 */
@@ -39,6 +44,8 @@ export interface DatabaseModeBadgeProps {
   onRefresh?: () => void
   /** 「刷新状态」失败信息，渲染在徽标下方 role="alert" */
   refreshError?: string | null
+  /** 运行期检测到 mode 变化：轻量提示用户重新检测 / 重新打开数据库 */
+  schemaChanged?: SchemaChangeInfo | null
   /** 额外类名，用于外部控制间距 */
   className?: string
 }
@@ -169,6 +176,7 @@ export function DatabaseModeBadge({
   refreshing = false,
   onRefresh,
   refreshError = null,
+  schemaChanged = null,
   className,
 }: DatabaseModeBadgeProps) {
   const derived = deriveSchemaState(state)
@@ -254,6 +262,20 @@ export function DatabaseModeBadge({
           <p className="flex items-start gap-1 text-xs leading-5 text-gray-600">
             <Clock aria-hidden="true" size={12} className="mt-1 shrink-0" />
             <span>{stalledNote}</span>
+          </p>
+        )}
+
+        {/* 第五行：运行期 schema 形态变化（T3-4）——只做提示，不触发重查询 */}
+        {schemaChanged && (
+          <p
+            title="数据库结构已变化，建议重新检测并重新打开数据库"
+            className="flex items-start gap-1 text-xs leading-5 text-amber-700"
+          >
+            <AlertTriangle aria-hidden="true" size={12} className="mt-1 shrink-0" />
+            <span>
+              数据库结构已变化，建议重新检测
+              <span className="font-mono">（{schemaChanged.from} → {schemaChanged.to}）</span>
+            </span>
           </p>
         )}
       </div>

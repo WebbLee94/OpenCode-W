@@ -1,17 +1,16 @@
-import type { PartDTO } from '../../../../shared/types'
-import PartBubbleShell from './PartBubbleShell'
+import { Camera } from 'lucide-react'
+import { PartChip } from './PartBubbleShell'
+import type { PartBubbleProps } from './partProps'
 
-export default function SnapshotBubble({ part }: { part: PartDTO }) {
+/**
+ * snapshot 是“这条消息对应的代码快照”，属于元信息，不参与阅读流。
+ * 收进消息尾部的微标签，完整值放 title，避免在时间线上制造噪音。
+ */
+export default function SnapshotBubble({ part }: PartBubbleProps) {
+  if (!part.snapshotData) return null
   return (
-    <PartBubbleShell
-      icon="📸"
-      title="会话快照"
-      meta={part.snapshotData?.slice(0, 30)}
-      variant="neutral"
-    >
-      {part.snapshotData && (
-        <pre className="text-xs bg-gray-50 p-2 rounded font-mono break-all">{part.snapshotData}</pre>
-      )}
-    </PartBubbleShell>
+    <PartChip icon={<Camera size={12} />} title={`快照 ${part.snapshotData}`}>
+      快照
+    </PartChip>
   )
 }

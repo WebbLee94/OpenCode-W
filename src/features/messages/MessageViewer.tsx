@@ -10,12 +10,13 @@ import bash from 'highlight.js/lib/languages/bash'
 import sql from 'highlight.js/lib/languages/sql'
 import css from 'highlight.js/lib/languages/css'
 import html from 'highlight.js/lib/languages/xml'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
 import type { MessageDTO, MessageDetailDTO, PartDTO } from '../../../shared/types'
 import { IPC_CHANNELS } from '../../../shared/ipc-channels'
 import { invokeSafe } from '../../lib/ipc'
 import { formatBytes, formatRelativeTime, truncateText } from '../../lib/format'
 import { RoleBadge, PartTypeBadge, StatusBadge, ROLE_CONFIG } from './badges'
+import { partSummary } from './partSummary'
 
 hljs.registerLanguage('typescript', ts)
 hljs.registerLanguage('javascript', js)
@@ -79,20 +80,32 @@ export default function MessageViewer({ sessionId }: MessageViewerProps) {
 
   function renderParts(parts: PartDTO[]) {
     return (
-      <div className="mt-4 min-w-0 max-w-full overflow-hidden break-words">
+      <div className="mt-4 min-w-0 max-w-full overflow-x-auto break-words">
         <h5 className="text-xs font-medium text-gray-500 mb-2 uppercase">Part 明细</h5>
-        <table className="w-full text-xs table-fixed min-w-0">
+        <table className="w-full min-w-[420px] text-xs table-fixed">
           <thead><tr className="bg-gray-50 border-b border-gray-200"><th className="text-left px-2 py-1 text-gray-500 w-36">类型</th><th className="text-left px-2 py-1 text-gray-500 w-20">大小</th><th className="text-left px-2 py-1 text-gray-500">摘要</th></tr></thead>
           <tbody>
             {parts.map((p, i) => (
               <tr key={i} className="border-b border-gray-200 hover:bg-gray-50 cursor-pointer" onClick={() => setExpandedPart(expandedPart === i ? null : i)}>
-                <td className="px-2 py-1 whitespace-nowrap"><PartTypeBadge type={p.type} />{p.type === 'tool' && p.status && <StatusBadge status={p.status} />}</td>
+                <td className="px-2 py-1 whitespace-nowrap">
+                  <button
+                    type="button"
+                    aria-expanded={expandedPart === i}
+                    aria-controls={`part-detail-${i}`}
+                    aria-label={expandedPart === i ? '收起 Part 原始数据' : '展开 Part 原始数据'}
+                    onClick={e => { e.stopPropagation(); setExpandedPart(expandedPart === i ? null : i) }}
+                    className="mr-1 align-middle text-gray-400 hover:text-gray-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+                  >
+                    {expandedPart === i ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  </button>
+                  <PartTypeBadge type={p.type} />{p.type === 'tool' && (p.toolState || p.status) && <span className="ml-1 inline-flex align-middle"><StatusBadge status={p.toolState || p.status} /></span>}
+                </td>
                 <td className={`px-2 py-1 font-mono ${sizeColor(p.data_size)}`}>{formatBytes(p.data_size)}</td>
-                <td className="px-2 py-1 text-gray-500 align-top break-words">{p.summary || '-'}</td>
+                <td className="px-2 py-1 text-gray-500 align-top break-words">{partSummary(p)}</td>
               </tr>
             ))}
             {parts.map((p, i) => expandedPart === i && (
-              <tr key={`expanded-${i}`} className="bg-gray-50/50 border-b border-gray-200">
+              <tr key={`expanded-${i}`} id={`part-detail-${i}`} className="bg-gray-50/50 border-b border-gray-200">
                 <td colSpan={3} className="px-2 py-2">
                   <pre className="text-xs bg-gray-100 p-2 rounded max-w-full max-h-40 overflow-x-hidden overflow-y-auto whitespace-pre-wrap break-all">{JSON.stringify(p, null, 2)}</pre>
                 </td>
