@@ -885,3 +885,6 @@ mod tests {
 /// 仅在本 crate 的测试构建中编译，不进入产物；夹具缺失时测试会打印 `[skip]`。
 #[cfg(test)]
 mod fixture_tests;
+
+#[cfg(test)]
+mod upstream_snapshot_tests;
