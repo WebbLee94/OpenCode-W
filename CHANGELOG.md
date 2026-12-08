@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### v1.5.1 - 2026-12-07
+
+> **升级建议：消息趋势数字异常偏高的用户建议升级，其他用户可按需升级。**
+> 本版修正了消息趋势统计的计数口径，并更正了关于数据读写方式的说明。
+
+#### 🟠 建议（影响程度：中）· 统计准确性
+> 适用：发现消息趋势里的消息数量偏高、与实际对话体感不符。
+- 📈 消息趋势不再把无法识别的系统消息误计入统计，趋势数字更贴近实际可见消息
+
+#### 🟢 可选（影响程度：低）· 说明更准确
+- 📝 更正了关于数据读写的说明：应用读取数据时不会改动你的数据；删除或清理仅在你确认后执行
+
 ### v1.5.0 - 2026-12-07
 
 > **升级建议：使用新版 OpenCode 的用户建议尽快升级。**
