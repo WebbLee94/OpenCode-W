@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpenCode-W — 让 OpenCode 对话更好复盘</title>
-  <meta name="description" content="OpenCode-W 面向使用者与贡献者，把对话、Token、成本、清理、备份和搜索整理得更清楚。" />
+  <title>OpenCode-W — 把 OpenCode 的历史会话变成工程资产</title>
+  <meta name="description" content="OpenCode-W 把 OpenCode 历史会话变成可清理、可分析、可备份的工程资产。下载即用，支持 OpenCode v1/v2/混合库。" />
   <link rel="icon" type="image/svg+xml" href="../public/brand/favicon.svg" />
   <style>
     :root {
@@ -579,30 +579,30 @@
     <section class="hero" id="top">
       <article class="panel hero-copy">
         <h1>
-          <span class="hero-line hero-line-1">将 AI 会话资产化</span>
-          <span class="hero-line hero-line-2">可复盘 · 可搜索 · 可恢复</span>
+          <span class="hero-line hero-line-1">把 OpenCode 的历史会话变成工程资产</span>
+          <span class="hero-line hero-line-2">可清理 · 可分析 · 可备份</span>
         </h1>
         <p class="lead">
-          无论你是第一次打开它的使用者，还是准备参与项目的开发者，OpenCode-W 都希望把会话、Token、成本、清理、备份和搜索整理得更清楚。
-          让查看更快、操作更稳、参与更顺手。
+          下载打开，自动检测本机 <code>opencode.db</code>，30 秒看到仪表盘。支持 OpenCode v1 / v2 / 混合库，不修改数据库结构。
         </p>
         <div class="actions">
-          <a class="btn btn-primary" href="https://github.com/WebbLee94/OpenCode-W">查看项目源码</a>
-          <a class="btn btn-secondary" href="https://github.com/WebbLee94/OpenCode-W/releases">下载最新版本</a>
-          <a class="btn btn-secondary" href="#contribute">参与贡献</a>
+          <a class="btn btn-primary" href="https://github.com/WebbLee94/OpenCode-W/releases/latest">下载 macOS / Windows / Linux</a>
+          <a class="btn btn-secondary" href="#volume-attribution">查看 v1.6 体积归因</a>
+          <a class="btn btn-secondary" href="https://github.com/WebbLee94/OpenCode-W">查看源码</a>
         </div>
+        <p style="margin:10px 0 0; font-size:0.82rem; color:#7b8794;">macOS / Windows / Linux · 未签名安装说明见 <a href="https://github.com/WebbLee94/OpenCode-W#%E5%AE%89%E8%A3%85%E8%AF%B4%E6%98%8E" style="color:#355cff; text-decoration:underline;">README</a></p>
         <div class="hero-stats">
           <div class="stat">
-            <div class="label">面向谁</div>
-            <div class="value">OpenCode 的高频使用者</div>
+            <div class="label">30 秒上手</div>
+            <div class="value">下载 → 打开 → 自动检测 → 看仪表盘</div>
           </div>
           <div class="stat">
-            <div class="label">你能得到</div>
-            <div class="value">复盘、洞察、清理、备份</div>
+            <div class="label">核心价值</div>
+            <div class="value">体积归因（v1.6）· 成本/ROI · 安全清理备份</div>
           </div>
           <div class="stat">
-            <div class="label">技术栈</div>
-            <div class="value">React + Rust + SQLite</div>
+            <div class="label">兼容性</div>
+            <div class="value">支持 OpenCode v1 / v2 / 混合库</div>
           </div>
         </div>
       </article>
@@ -732,6 +732,13 @@
         <article class="card card-tint-blue"><div class="icon">📊</div><h3>看统计</h3><p>快速了解 Token、成本、模型和项目消耗。</p></article>
         <article class="card card-tint-indigo"><div class="icon">💬</div><h3>回看会话</h3><p>顺着消息和上下文，回到当时的讨论现场。</p></article>
         <article class="card card-tint-green"><div class="icon">🧹</div><h3>安全清理</h3><p>先预览，再确认，减少误删和误操作。</p></article>
+      </div>
+      <div class="grid-3" style="margin-top:14px;">
+        <article class="card card-tint-amber" id="volume-attribution" style="grid-column: span 3;">
+          <div class="icon">🧭</div>
+          <h3>v1.6 预告：体积归因</h3>
+          <p>知道数据库大，不等于知道该清什么。v1.6 将把 OpenCode 存储体积分解到会话、项目和消息类型，让清理决策有依据、可预期。</p>
+        </article>
       </div>
     </section>
 

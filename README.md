@@ -1,27 +1,52 @@
+[English](README.en.md) | **简体中文**
+
 # OpenCode-W
+
+> 把 OpenCode 的历史会话变成可清理、可分析、可备份的工程资产。
 
 > **社区工具，与 [OpenCode](https://github.com/anomalyco/opencode) 没有正式关联.**
 
-> 让每一次 AI 对话，都成为你精进编程功力的工程资本
+## 下载
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Tauri](https://img.shields.io/badge/Tauri-2.0-purple.svg)](https://v2.tauri.app/)
-[![React](https://img.shields.io/badge/React-18.2.0-61dafb.svg)](https://react.dev/)
-[![Rust](https://img.shields.io/badge/Rust-1.77-orange.svg)](https://www.rust-lang.org/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.2.2-blue.svg)](https://www.typescriptlang.org/)
-[![OpenCode](https://img.shields.io/badge/OpenCode-%E2%86%92-blueviolet.svg)](https://github.com/anomalyco/opencode)
+- [下载 macOS 版](https://github.com/WebbLee94/OpenCode-W/releases/latest)
+- [下载 Windows 版](https://github.com/WebbLee94/OpenCode-W/releases/latest)
+- [下载 Linux 版](https://github.com/WebbLee94/OpenCode-W/releases/latest)
 
-## 📖 简介
+| 平台 | 包 | 说明 |
+|---|---|---|
+| macOS Apple Silicon | `.dmg` | M1/M2/M3/M4 |
+| macOS Intel | `.dmg` | x86_64 |
+| Windows x64 | `.exe` / `.msi` | 未签名，SmartScreen 需放行 |
+| Linux x64 | `.AppImage` / `.deb` | AppImage 优先 |
 
-OpenCode-W 是你的 AI 编程工程工坊。它将每次 OpenCode 对话自动沉淀为可分析的数据资产——Token 消耗、工具偏好、模型 ROI、成本趋势——让你看清自己的编程行为模式，用数据而非感觉来做技术决策，系统性提升编程工程化能力。
+> 所有下载均指向 [Releases 最新版](https://github.com/WebbLee94/OpenCode-W/releases/latest)。
 
-W = **W**orkshop（工坊），也是作者 **W**ebb 的印记。
+## 30 秒上手
 
-> 基于 [OpenCode](https://github.com/anomalyco/opencode) 构建
->
-> - ✅ **自动兼容 OpenCode v1.x / v2.x / v1→v2 混合库**：打开数据库后自动识别库形态并直接使用，无需手动切换模式或迁移数据库。纯 v1 库走旧表；v2 与混合库一律只读写 v2 新表，旧表数据冻结保留。
-> - ✅ **不修改你的数据库结构**：兼容层只做只读探测与进程内临时视图，不建表、不改表、不建持久索引、不写 `kv`；删除类操作只在「预览 → 确认」后执行。
-> - ℹ️ v1 库需 `session` 表包含 `parent_id` 列以支持会话层级（父子会话、根/子统计）。
+1. 下载对应平台的安装包
+2. 打开 OpenCode-W
+3. 自动检测本机 `opencode.db`
+4. 看到仪表盘，开始复盘与清理
+
+## 核心价值
+
+- **体积归因（v1.6 预告）**：看清哪些会话、项目和消息类型占用了存储空间，清理前先知道“该清什么”。
+- **成本 / ROI**：Token、成本与模型使用趋势一眼可见，用数据判断 AI 编程投入产出。
+- **安全清理与备份**：清理前预览确认，备份可恢复，把历史会话当成可管理的工程资产。
+
+> 兼容说明：支持 OpenCode v1 / v2 / 混合库，不修改数据库结构。
+
+> 安装提示：macOS/Windows 首次打开可能遇到未签名拦截，见 [安装说明](#安装说明)。
+
+## ✨ 功能特性
+
+![Dashboard](docs/images/preview.gif)
+
+- 📊 **仪表盘** — 会话资产、Token 消耗、成本水位、工具排行，Dashboard 一眼看清 AI 编程全貌
+- 💬 **会话浏览** — 父子会话完整工艺链，从需求到交付每一步都在这里，支持键盘导航
+- 📝 **消息查看** — 原生对话流渲染，像复盘棋局一样回溯编程过程；全文搜索一秒定位关键方案
+- 🧹 **清理向导** — 多种清理策略，先预览再确认，3 秒倒计时安全回收，VACUUM 释放磁盘空间
+- 💾 **备份恢复** — 一键备份、版本管理、灾难恢复，像 Git commit 一样养成定期存档习惯
 
 ## 🎯 为什么选择 OpenCode-W？
 
@@ -40,17 +65,14 @@ W = **W**orkshop（工坊），也是作者 **W**ebb 的印记。
 
 👤 **谁适合用？** 每周用 OpenCode 产生数十上百次 AI 对话、想看清花费和效率、希望从「凭感觉写」进阶到「凭数据工程」的开发者。
 
-## ✨ 功能特性
+## 安装说明
 
-![Dashboard](docs/images/preview.gif)
+- 从 [Releases](https://github.com/WebbLee94/OpenCode-W/releases/latest) 下载对应平台安装包并安装。
+- macOS 首次打开若提示“无法验证开发者”，请到「系统设置 → 隐私与安全性」中点击「仍要打开」。
+- Windows 首次运行若触发 SmartScreen 警告，请确认来源为本项目 Releases 后再继续。
+- 更完整的未签名安装指引将在后续版本补充。
 
-- 📊 **仪表盘** — 会话资产、Token 消耗、成本水位、工具排行，Dashboard 一眼看清 AI 编程全貌
-- 💬 **会话浏览** — 父子会话完整工艺链，从需求到交付每一步都在这里，支持键盘导航
-- 📝 **消息查看** — 原生对话流渲染，像复盘棋局一样回溯编程过程；全文搜索一秒定位关键方案
-- 🧹 **清理向导** — 多种清理策略，先预览再确认，3 秒倒计时安全回收，VACUUM 释放磁盘空间
-- 💾 **备份恢复** — 一键备份、版本管理、灾难恢复，像 Git commit 一样养成定期存档习惯
-
-## 🚀 快速开始
+## 从源码运行
 
 ### 系统要求
 
@@ -58,7 +80,7 @@ W = **W**orkshop（工坊），也是作者 **W**ebb 的印记。
 - Node.js 22.5 或更高版本（开发/测试；`npm run generate-fixture*` 依赖内置 `node:sqlite`）
 - Rust 1.77.2 或更高版本（Tauri v2 后端编译）
 
-### 安装
+### 本地启动
 
 ```bash
 # 1. 克隆仓库
