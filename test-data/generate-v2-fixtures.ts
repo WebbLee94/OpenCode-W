@@ -338,7 +338,18 @@ const sessionV2Rows: SessionV2Row[] = [
 type MessageV2Row = {
   id: string
   session_id: string
-  type: 'assistant' | 'user' | 'system' | 'synthetic' | 'compaction' | 'idle' | 'model-switched' | 'agent-switched'
+  type:
+    | 'assistant'
+    | 'user'
+    | 'system'
+    | 'synthetic'
+    | 'compaction'
+    | 'idle'
+    | 'model-switched'
+    | 'agent-switched'
+    | 'skill'
+    | 'shell'
+    | 'location-switched'
   seq: number
   time_created: number
   data: string
@@ -451,6 +462,23 @@ addV2(SESSION.mixedOnly1, 'assistant', 1, at(241), {
   tokens: tokens(1200, 300, 40, 0, 120),
   cost: 0.00091,
   time: { created: at(241), completed: at(242) },
+})
+addV2(SESSION.mixedOnly1, 'skill', 2, at(242), {
+  time: { created: at(242) },
+  skill: 'brainstorming',
+  name: 'brainstorming',
+  text: 'skill loaded',
+})
+addV2(SESSION.mixedOnly1, 'shell', 3, at(243), {
+  time: { created: at(243), completed: at(243) },
+  shellID: 'sh_fixture',
+  command: 'ls',
+  status: 'completed',
+  exit: 0,
+})
+addV2(SESSION.mixedOnly1, 'location-switched', 4, at(244), {
+  time: { created: at(244) },
+  location: { directory: '/tmp/fixture' },
 })
 addV2(SESSION.mixedOnly2, 'user', 0, at(360), { text: '只存在于 v2 的子会话', time: { created: at(360) } })
 addV2(SESSION.mixedOnly2, 'assistant', 1, at(361), {

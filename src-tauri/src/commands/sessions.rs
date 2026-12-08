@@ -1537,8 +1537,8 @@ mod tests {
         assert_eq!(stat(&data, "ses_mixed_both_0202").0, 2, "只用 v2 行");
         assert_eq!(
             data.iter().map(|dto| dto.msg_count).sum::<i64>(),
-            20,
-            "20 条 session_message，尾消息与 legacy-only 不计入"
+            23,
+            "23 条 session_message，尾消息与 legacy-only 不计入"
         );
         assert!(data_size > 0, "v2 体积按消息 JSON 长度统计");
     }
@@ -1556,7 +1556,7 @@ mod tests {
 
         let (msg_count, _) = v2_session_stats(&conn, "ses_mixed_v2only_0101", "[]")
             .expect("stats");
-        assert_eq!(msg_count, 2);
+        assert_eq!(msg_count, 5);
     }
 
     #[test]

@@ -37,11 +37,12 @@
 //!      为这 0.04% 精度在每次仪表盘查询上多扫一遍 5.6 GB 的旧 `part` 表
 //!      **不划算**，因此 1.4.0 接受该偏差，PR-4 的进程内索引落地时统一
 //!      处理（会话级统计 `sessions.rs` 已经包含尾消息）。
-//! 2. **`message_trend` 排除 `idle` / `model-switched` / `agent-switched`**。
-//!    - Q-03 说这些类型「隐藏但计入逻辑统计」，指的是**会话 / 消息的逻辑
-//!      计数**（`msg_count`、会话详情统计）；趋势图是**展示口径**，与消息
-//!      列表保持一致（列表里这三类同样不展示），因此不计入趋势。
-//!    - 其余未知类型仍计入趋势（默认安全，E-15）。
+//! 2. **`message_trend` 只统计列表可见的 5 类消息（allowlist）**。
+//!    - 趋势图是**展示口径**，与消息列表保持一致：只统计
+//!      `user/assistant/system/synthetic/compaction`。
+//!    - `idle` / `model-switched` / `agent-switched` / `skill` / `shell` /
+//!      `location-switched` 以及未来新增的未知类型一律不计入，避免未知
+//!      类型误计数（与 C4 问题口径一致）。
 //!
 //! 本模块只读：不建表、不改表、不写 `kv`（SEC-001）。所有取值参数化，
 //! JSON 路径与表名只来自本模块常量（SEC-003）。
@@ -61,8 +62,9 @@ use crate::models::dto::{
     TokenStats, ToolRanking,
 };
 
-/// v2 统计里被排除的消息类型（Q-03：这些事件不计入消息活跃度趋势）。
-const HIDDEN_MESSAGE_TYPES: [&str; 3] = ["idle", "model-switched", "agent-switched"];
+/// 消息趋势只统计展示层可见的 5 类消息（与消息列表口径一致）。
+/// 其余类型（含未来新增类型）一律不计入（allowlist）。
+const TREND_MESSAGE_TYPES: [&str; 5] = ["user", "assistant", "system", "synthetic", "compaction"];
 
 /// v2 token 扫描的缓存有效期（与 `fork_stats` 的归因缓存一致）。
 const TOKEN_CACHE_TTL: Duration = Duration::from_secs(5);
@@ -802,12 +804,11 @@ pub fn project_ranking(
 
 // ─── 趋势 ────────────────────────────────────────────────────────────────
 
-/// v2 消息趋势：按天统计消息数，排除 `idle` / `model-switched` /
-/// `agent-switched`。
+/// v2 消息趋势：按天统计消息数，只统计可见消息类型。
 ///
-/// 口径说明（1.4.0 定稿）：趋势图是**展示口径**，与消息列表一致——这三类
-/// 事件在列表里同样不展示（Q-03 的「隐藏但计入逻辑统计」指的是会话 / 消息
-/// 的逻辑计数，不是趋势）。其余未知类型仍计入趋势（默认安全，E-15）。
+/// 口径说明：趋势图与消息列表保持一致，只统计
+/// `user/assistant/system/synthetic/compaction` 五类；其余类型（含未来新增）
+/// 一律不计入（allowlist，避免未知类型误计数）。
 pub fn message_trend(
     conn: &Connection,
     window: Window,
@@ -818,8 +819,8 @@ pub fn message_trend(
         "SELECT date(sm.time_created / 1000, 'unixepoch', 'localtime') AS d,
                 COUNT(*) AS cnt
          FROM main.session_message sm
-         WHERE sm.type NOT IN ({})",
-        HIDDEN_MESSAGE_TYPES
+         WHERE sm.type IN ({})",
+        TREND_MESSAGE_TYPES
             .iter()
             .map(|kind| format!("'{}'", kind))
             .collect::<Vec<String>>()
@@ -1405,8 +1406,8 @@ pub fn scan_projection(
         let has_any_part = part_all.contains(&message_id);
         let part_tool_datas = part_tools.get(&message_id);
 
-        // 消息趋势：与旧 SQL 一致，排除三类事件，其余类型全部计入。
-        if !HIDDEN_MESSAGE_TYPES.contains(&kind.as_str()) {
+        // 消息趋势：与消息列表一致，只统计 5 类可见消息（allowlist）。
+        if TREND_MESSAGE_TYPES.contains(&kind.as_str()) {
             *projection.messages_by_day.entry(day.clone()).or_insert(0) += 1;
         }
 
@@ -2098,7 +2099,7 @@ mod fixture_tests {
     }
 
     #[test]
-    fn v2_mixed_message_trend_excludes_event_messages() {
+    fn v2_mixed_message_trend_counts_only_visible_types() {
         let _cache_guard = crate::commands::fork_stats::test_serial_guard();
         let Some((state, _temp)) =
             open_fixture("mixed", "v2-mixed.db", "npm run generate-fixture:v2")
@@ -2107,24 +2108,29 @@ mod fixture_tests {
         };
         let conn = pooled_conn(&state);
 
-        let total: i64 = conn
-            .query_row("SELECT COUNT(*) FROM session_message", [], |row| row.get(0))
-            .expect("count runs");
-        let excluded: i64 = conn
+        let visible_total: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM session_message WHERE type IN ('idle','model-switched','agent-switched')",
+                "SELECT COUNT(*) FROM session_message
+                 WHERE type IN ('user','assistant','system','synthetic','compaction')",
                 [],
                 |row| row.get(0),
             )
             .expect("count runs");
-        assert!(excluded > 0, "夹具里必须有 idle / 切换事件消息");
+        let hidden_total: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM session_message
+                 WHERE type IN ('skill','shell','location-switched','idle','future-type')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count runs");
+        assert!(hidden_total > 0, "夹具里必须有隐藏/未知类型消息");
 
         let trend = message_trend(&conn, None, "[]").expect("message trend runs");
         let counted: i64 = trend.iter().map(|item| item.count).sum();
         assert_eq!(
-            counted,
-            total - excluded,
-            "消息趋势必须排除 idle / model-switched / agent-switched"
+            counted, visible_total,
+            "消息趋势必须只统计可见类型"
         );
 
         crate::db::close(&state).expect("state closes");

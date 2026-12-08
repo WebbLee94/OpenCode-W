@@ -397,7 +397,7 @@ mod tests {
         .to_string()
     }
 
-    /// v2 会话 4 条消息（含 idle / model-switched / 未知类型）+ 2 条旧表尾消息，
+    /// v2 会话：可见消息 + 隐藏事件/未知类型（含 skill/shell/location-switched）+ 2 条旧表尾消息，
     /// 其中 1 条旧表消息与 v2 同 id（必须去重）。
     fn fixture() -> (rusqlite::Connection, crate::schema::SchemaInfo) {
         let conn = v2_mixed();
@@ -426,6 +426,33 @@ mod tests {
         );
         insert_v2_message(&conn, "msg_04", "ses_both", "future-type", 4, 140, r#"{}"#);
         insert_v2_message(&conn, "msg_05", "ses_both", "assistant", 5, 150, &assistant_data("v2 新回答", (20, 5, 0, 0, 0), 0.25));
+        insert_v2_message(
+            &conn,
+            "msg_06",
+            "ses_both",
+            "skill",
+            6,
+            151,
+            r#"{"time":{"created":151},"skill":"brainstorming","name":"brainstorming","text":"skill loaded"}"#,
+        );
+        insert_v2_message(
+            &conn,
+            "msg_07",
+            "ses_both",
+            "shell",
+            7,
+            152,
+            r#"{"time":{"created":152,"completed":152},"shellID":"sh_fixture","command":"ls","status":"completed","exit":0}"#,
+        );
+        insert_v2_message(
+            &conn,
+            "msg_08",
+            "ses_both",
+            "location-switched",
+            8,
+            153,
+            r#"{"time":{"created":153},"location":{"directory":"/tmp/fixture"}}"#,
+        );
 
         // 旧表：1 条与 v2 同 id（去重）、2 条尾消息
         insert_legacy_message(&conn, "msg_01", "ses_both", 110, "assistant");
@@ -469,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn hidden_message_types_are_counted_but_not_returned() {
+    fn hidden_message_types_are_not_returned_or_counted() {
         let (conn, info) = fixture();
         let compat = env(&conn, Some(&info));
 
@@ -478,20 +505,41 @@ mod tests {
             .expect("v2 会话");
 
         let returned = result.data.iter().map(|m| m.id.as_str()).collect::<Vec<_>>();
-        for hidden in ["msg_02", "msg_03", "msg_04"] {
+        for hidden in [
+            "msg_02",
+            "msg_03",
+            "msg_04",
+            "msg_06",
+            "msg_07",
+            "msg_08",
+        ] {
             assert!(!returned.contains(&hidden), "{hidden} 必须隐藏");
         }
-        assert!(result.total > 0, "可见消息仍有总数");
         assert_eq!(
             result.total,
             returned.len() as i64,
             "隐藏类型不计入列表 total"
         );
+        assert_eq!(
+            returned,
+            vec!["msg_00", "msg_01", "msg_05"],
+            "隐藏类型不应挤占列表"
+        );
 
-        assert!(!is_visible_type("idle"));
-        assert!(!is_visible_type("agent-switched"));
-        assert!(!is_visible_type("unknown-future"));
-        assert!(is_visible_type("synthetic"));
+        for hidden in [
+            "idle",
+            "agent-switched",
+            "model-switched",
+            "skill",
+            "shell",
+            "location-switched",
+            "unknown-future",
+        ] {
+            assert!(!is_visible_type(hidden), "{hidden} 应为隐藏类型");
+        }
+        for visible in ["user", "assistant", "system", "synthetic", "compaction"] {
+            assert!(is_visible_type(visible), "{visible} 应为可见类型");
+        }
         assert_eq!(role_for_type("agent-switched"), "system");
         assert_eq!(role_for_type("synthetic"), "system");
     }

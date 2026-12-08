@@ -1134,13 +1134,13 @@ mod tests {
 
         let v2 = preview.v2.as_ref().expect("v2 侧明细");
         assert_eq!(v2.session_count, 6);
-        assert_eq!(v2.message_count, 20, "session_message 行数");
-        assert_eq!(v2.part_count, 20, "v2 无 part 表：内容块数按消息行数统计");
-        assert_eq!(v2.estimated_size, 5165, "session_message.data 字节数（octet_length）");
+        assert_eq!(v2.message_count, 23, "session_message 行数");
+        assert_eq!(v2.part_count, 23, "v2 无 part 表：内容块数按消息行数统计");
+        assert_eq!(v2.estimated_size, 5470, "session_message.data 字节数（octet_length）");
 
-        assert_eq!(preview.message_count, 20);
-        assert_eq!(preview.part_count, 20);
-        assert_eq!(preview.estimated_size, 5165);
+        assert_eq!(preview.message_count, 23);
+        assert_eq!(preview.part_count, 23);
+        assert_eq!(preview.estimated_size, 5470);
 
         // 会话级计数与顶层计数必须自洽（否则列表里的数字会和汇总对不上）。
         assert_eq!(
@@ -1199,9 +1199,9 @@ mod tests {
         assert!(preview.legacy.is_none(), "没有旧表就不该有旧版副本明细");
         let v2 = preview.v2.as_ref().expect("v2 侧明细");
         assert_eq!(v2.session_count, 6);
-        assert_eq!(v2.message_count, 20);
-        assert_eq!(v2.part_count, 20, "v2 无 part 表：内容块数按消息行数统计");
-        assert_eq!(v2.estimated_size, 5165, "session_message.data 字节数（octet_length）");
+        assert_eq!(v2.message_count, 23);
+        assert_eq!(v2.part_count, 23, "v2 无 part 表：内容块数按消息行数统计");
+        assert_eq!(v2.estimated_size, 5470, "session_message.data 字节数（octet_length）");
 
         let session_ids: Vec<String> = preview.sessions.iter().map(|s| s.id.clone()).collect();
         let outcome = compat::write::delete_sessions(&conn, &session_ids).expect("删除必须成功");

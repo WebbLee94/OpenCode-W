@@ -110,7 +110,7 @@ mod tests {
 
         // v2-fresh：没有旧表，part 计数为 0，is_v2 = true。
         let Some((conn, dir)) = fixture("v2-fresh.db") else { return };
-        assert_eq!(backup_content_counts(&conn), (6, 20, 0, true));
+        assert_eq!(backup_content_counts(&conn), (6, 23, 0, true));
         drop(conn);
         crate::db::remove_fixture_dir(&dir);
 
@@ -118,8 +118,8 @@ mod tests {
         let Some((conn, dir)) = fixture("v2-mixed.db") else { return };
         assert_eq!(
             backup_content_counts(&conn),
-            (6, 20, 0, true),
-            "6 个 v2 会话；20 条 v2 消息；旧表冻结副本不计入"
+            (6, 23, 0, true),
+            "6 个 v2 会话；23 条 v2 消息；旧表冻结副本不计入"
         );
         drop(conn);
         crate::db::remove_fixture_dir(&dir);

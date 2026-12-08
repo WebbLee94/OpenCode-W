@@ -232,7 +232,7 @@ fn v2_fresh_fixture_detects_v2_without_legacy_tables() {
             1
         );
 
-        // 夹具里确实没有旧表：part_count 的 20 只可能来自 session_message。
+        // 夹具里确实没有旧表：part_count 的 23 只可能来自 session_message。
         assert_eq!(
             count(
                 &conn,
@@ -242,7 +242,7 @@ fn v2_fresh_fixture_detects_v2_without_legacy_tables() {
             0,
             "v2-fresh 不应包含任何旧表"
         );
-        assert_eq!(count(&conn, "SELECT COUNT(*) FROM session_message"), 20);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM session_message"), 23);
 
         // title 非空直出；parent 关系保留。
         let title: String = conn
@@ -262,8 +262,8 @@ fn v2_fresh_fixture_detects_v2_without_legacy_tables() {
     assert_eq!(stats.child_session_count, 1);
     assert_eq!(stats.project_count, 1);
     // 1ef21af：v2 的 part_count 语义改为「session_message 行数」，避免全量 JSON 聚合。
-    // 夹具 20 行消息 → 20（不是 content 元素数 15+7=22，也不是 19）。
-    assert_eq!(stats.part_count, 20, "v2 的 part_count = 消息行数");
+    // 夹具 23 行消息 → 23（包含 3 条未知类型的趋势门禁夹具消息）。
+    assert_eq!(stats.part_count, 23, "v2 的 part_count = 消息行数");
 
     crate::db::close(&state).expect("state closes");
 }
@@ -382,7 +382,7 @@ fn v2_mixed_fixture_v2_only_view_and_statistics() {
     assert_eq!(stats.child_session_count, 1);
     assert_eq!(stats.project_count, 1, "legacy-only 的 project_id 不计入");
     // v2-only：part_count 只数 session_message 行数。
-    assert_eq!(stats.part_count, 20, "v2 的 part_count = 消息行数");
+    assert_eq!(stats.part_count, 23, "v2 的 part_count = 消息行数");
 
     crate::db::close(&state).expect("state closes");
 }

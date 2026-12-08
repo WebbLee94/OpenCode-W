@@ -254,6 +254,46 @@ mod tests {
     }
 
     #[test]
+    fn unknown_session_part_type_is_preserved() {
+        let conn = v2_parts();
+        insert_v2_session(&conn, "ses_future", None);
+        insert_v2_message(
+            &conn,
+            "msg_future",
+            "ses_future",
+            "assistant",
+            0,
+            100,
+            &data_with(vec![json!({"type": "text", "text": "旧内联不应被采用"})]),
+        );
+        insert_session_part(
+            &conn,
+            "msg_future",
+            "ses_future",
+            0,
+            "future-type",
+            &json!({"type": "future-type", "payload": {"x": 1}}).to_string(),
+        );
+        open_env(&conn);
+
+        let parsed: Value = serde_json::from_str(
+            &conn
+                .query_row(
+                    "SELECT data FROM session_message WHERE id = 'msg_future'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+
+        let blocks = resolve_blocks(&conn, "msg_future", &parsed).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["type"], "future-type");
+        assert_eq!(blocks[0]["payload"]["x"], 1);
+    }
+
+    #[test]
     fn batch_resolves_mixed_messages_without_n_plus_1() {
         let conn = v2_parts();
         insert_v2_session(&conn, "ses_batch", None);
