@@ -65,6 +65,31 @@ npm test
 
 > 💡 自 v1.3.0 起已从 Electron 42 迁移到 Tauri v2。前端 `npm run dev` 仅启动 Vite 开发服务器；如需完整桌面应用预览请用 `npm run tauri:dev`（自动编译 Rust 后端并拉起窗口）。
 
+## 运行真库 golden
+
+当你需要验证兼容性或排查真实数据库回归时，可以使用本机真实 OpenCode 数据库运行 golden 测试（只读，不会修改原库）：
+
+```bash
+OPENCODE_W_TEST_DB=~/.local/share/opencode/opencode.db npm run test:golden
+```
+
+说明：
+- `OPENCODE_W_TEST_DB` 指向本机真实 `opencode.db` 路径。
+- 测试会基于真实库做只读校验/快照对比，请确保路径正确。
+- 如需反馈问题，请附上命令输出摘要与环境信息，不要上传完整数据库文件。
+
+## 报告兼容性问题
+
+遇到 OpenCode 版本升级、数据库结构变化或统计异常时，请优先按兼容性问题报告，并尽量附上以下信息：
+
+- OpenCode-W 版本（设置页可复制）与 OpenCode 版本（`opencode --version`）
+- 操作系统与架构、数据库大小（`ls -lh ~/.local/share/opencode/opencode.db`）
+- `PRAGMA user_version` 结果与迁移表（如 `__drizzle_migrations` / `migration`）相关信息
+- 是否为混合库（同一库包含多来源/多版本迁移痕迹）、是否使用自定义数据目录
+- 是否开启 `sqlite_fts` / `media_blob`（不知道就写“不知道”）
+
+**不要上传完整数据库。** 数据库可能包含私密对话与敏感信息。如需协助排查，请提供脱敏后的结构信息、错误日志与最小复现步骤。
+
 ## PR 流程与模板
 
 提交 PR 时请遵循以下步骤：

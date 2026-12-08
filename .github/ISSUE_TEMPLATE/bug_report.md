@@ -26,10 +26,13 @@ assignees: ''
 
 ## 环境信息
 
-- 操作系统: [如 macOS 14.5]
-- OpenCode-W 版本: [如 1.0.0]
-- Tauri 版本: [如 2.x]
-- 数据库文件大小: [如 50MB]
+- OpenCode-W 版本（设置页可复制）: [如 1.5.0]
+- OpenCode 版本（`opencode --version`）: [如 1.2.3]
+- 操作系统与架构: [如 macOS 14.5 arm64 / Windows 11 x64]
+- 数据库大小（`ls -lh ~/.local/share/opencode/opencode.db`）: [如 50MB]
+- 是否使用自定义数据目录: [是/否；如是请说明路径]
+- 是否开启 `sqlite_fts` / `media_blob`（不知道就写“不知道”）: [是/否/不知道]
+- Tauri 版本: [如 2.x，可选]
 
 ## 截图
 
