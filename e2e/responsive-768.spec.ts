@@ -194,12 +194,12 @@ test.describe('768px 窄屏', () => {
         [CH.SESSIONS_PROJECTS]: [],
       },
       respondRaw: {
-        'plugin:app|version': '1.4.0',
+        'plugin:app|version': '1.5.0',
         'plugin:path|home_dir': '/Users/tester',
         'plugin:updater|check': {
           rid: 1,
-          currentVersion: '1.4.0',
-          version: '1.5.0',
+          currentVersion: '1.5.0',
+          version: APP_VERSION,
           date: '2026-10-01T00:00:00Z',
           body: '修复若干问题',
           rawJson: {},

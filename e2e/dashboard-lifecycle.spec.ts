@@ -338,7 +338,7 @@ test.describe('请求生命周期（真实浏览器）', () => {
     await page.getByRole('button', { name: /下一步: 预览/ }).click()
     await expect(page.getByText('预览清理范围')).toBeVisible()
     // 步骤 2 → 3
-    await page.getByRole('button', { name: /确认清理/ }).click()
+    await page.getByRole('button', { name: /去清理会话/ }).click()
     await expect(page.getByText('请仔细确认清理范围，此操作不可逆')).toBeVisible()
     // 勾选确认（3 秒倒计时后按钮才可用）
     await page.locator('input[type="checkbox"]').first().check()
@@ -349,7 +349,7 @@ test.describe('请求生命周期（真实浏览器）', () => {
     // 结果页恢复 v1.3.5 呈现：只展示基础汇总字段
     await expect(page.getByText('清理完成')).toBeVisible()
     await expect(page.getByText('删除会话数')).toBeVisible()
-    await expect(page.getByText('实际释放空间')).toBeVisible()
+    await expect(page.getByText('实际回收')).toBeVisible()
     // 后端仍返回 v2 / legacy（见 CLEAN_RESULT 夹具），但 UI 不再渲染分列明细
     await expect(page.getByText('按数据形态')).toHaveCount(0)
     await expect(page.getByText('v2 数据')).toHaveCount(0)
