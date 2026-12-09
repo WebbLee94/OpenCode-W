@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { DataSourceSection } from './DataSourceSection'
 import { DataSourceContext, type DataSourceState } from '@/features/datasource/DataSourceContext'
 import type { SchemaInfoDTO, SchemaUiState } from '@/features/datasource/useSchemaInfo'
+import { IPC_CHANNELS } from '@shared/ipc-channels'
 
 const { invokeSafe, invalidateDashboardCache } = vi.hoisted(() => ({
   invokeSafe: vi.fn(),
@@ -94,6 +95,34 @@ describe('DataSourceSection', () => {
     const button = screen.getByRole('button', { name: '打开数据库所在目录' })
     expect(button.getAttribute('class') || '').not.toContain('opacity-0')
     expect(button.getAttribute('class') || '').not.toContain('group-hover')
+  })
+
+  it('「兼容性诊断」按钮打开弹窗，展示能力矩阵并可关闭', async () => {
+    invokeSafe.mockImplementation(async (channel: string) => {
+      switch (channel) {
+        case IPC_CHANNELS.STORAGE_CAPABILITIES:
+          return { mode: 'v2', hasEvent: false, hasSessionPart: true, hasTodo: true, hasProject: true, hasFts: false, hasBlob: false }
+        case IPC_CHANNELS.DATABASE_INFO:
+          return info({ mode: 'v2' })
+        case IPC_CHANNELS.DATABASE_COMPAT_REPORT:
+          return { mode: 'v2', hasSessionPart: true, contentSource: 'inline', warnings: [], elapsedMs: 1, checkedAt: 0 }
+        default:
+          return null
+      }
+    })
+
+    renderSection()
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '兼容性诊断' }))
+
+    expect(screen.getByRole('dialog', { name: '兼容性诊断' })).toBeTruthy()
+    expect(screen.getByText('用于排查某些功能为什么不可用；正常使用无需关注。')).toBeTruthy()
+    expect(await screen.findByText('库形态')).toBeTruthy()
+    expect(screen.getByText('遇到不可用项怎么办')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
 })

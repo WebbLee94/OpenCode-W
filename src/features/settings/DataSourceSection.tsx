@@ -6,13 +6,15 @@
  *   - 「打开所在目录」常显（去掉 hover 才显示，窄屏 / 键盘下也可发现）
  */
 import { useState, useEffect } from 'react'
-import { homeDir } from '@tauri-apps/api/path'
 import { invokeSafe, isTauri } from '@/lib/ipc'
+import { useHomePath } from '@/lib/useHomePath'
 import { IPC_CHANNELS } from '@shared/ipc-channels'
 import { useDataSource, useSchemaStatus } from '@/features/datasource/useDataSource'
 import { isUnsupportedError } from '@/features/datasource/useSchemaInfo'
 import { formatBytes, tildifyPath } from '@/lib/format'
-import { Database, FolderOpen, FolderSync, Loader2 } from 'lucide-react'
+import Modal from '@/components/Modal'
+import CompatibilityMatrix from '@/features/storage/CompatibilityMatrix'
+import { Database, FolderOpen, FolderSync, Loader2, ShieldCheck } from 'lucide-react'
 
 export function DataSourceSection() {
   const { connected: dbConnected, dbPath, dbSize } = useDataSource()
@@ -21,14 +23,8 @@ export function DataSourceSection() {
   const [switchError, setSwitchError] = useState<string | null>(null)
   const [revealing, setRevealing] = useState(false)
   const [revealError, setRevealError] = useState('')
-  const [homePath, setHomePath] = useState('')
-
-  useEffect(() => {
-    if (!isTauri()) return
-    homeDir()
-      .then(setHomePath)
-      .catch(() => setHomePath(''))
-  }, [])
+  const [compatOpen, setCompatOpen] = useState(false)
+  const homePath = useHomePath()
 
   // 窗口重新获得焦点时自动刷新一次 schema：用户可能在 OpenCode 里完成了迁移，
   // 切回来应当看到最新形态，而不是只能靠手动按钮。
@@ -129,16 +125,42 @@ export function DataSourceSection() {
         {switchError && (
           <p role="alert" className="text-xs text-red-600 break-words">{switchError}</p>
         )}
-        <button
-          onClick={handleSwitch}
-          disabled={switching}
-          aria-busy={switching || undefined}
-          className="mt-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-brand-50 text-brand-700 hover:bg-brand-100 disabled:opacity-50 disabled:cursor-not-allowed text-sm transition-colors"
-        >
-          {switching ? <Loader2 size={14} className="animate-spin" /> : <FolderSync size={14} />}
-          {switching ? '选择中...' : '切换数据源'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={handleSwitch}
+            disabled={switching}
+            aria-busy={switching || undefined}
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-brand-50 text-brand-700 hover:bg-brand-100 disabled:opacity-50 disabled:cursor-not-allowed text-sm transition-colors"
+          >
+            {switching ? <Loader2 size={14} className="animate-spin" /> : <FolderSync size={14} />}
+            {switching ? '选择中...' : '切换数据源'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCompatOpen(true)}
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"
+          >
+            <ShieldCheck size={14} />
+            兼容性诊断
+          </button>
+        </div>
       </div>
+
+      <Modal isOpen={compatOpen} onClose={() => setCompatOpen(false)} title="兼容性诊断" size="lg">
+        <p className="text-sm text-gray-500 mb-4">
+          用于排查某些功能为什么不可用；正常使用无需关注。
+        </p>
+        <CompatibilityMatrix bare defaultOpen />
+        <div className="mt-4 pt-3 border-t border-gray-100">
+          <h4 className="text-sm font-medium text-gray-800 mb-2">遇到不可用项怎么办</h4>
+          <ul className="space-y-1 text-xs text-gray-500 list-disc pl-4">
+            <li>旧版库：升级 OpenCode 后可获得完整能力；不影响现有体积统计。</li>
+            <li>混合库：旧表冻结属正常，无需处理。</li>
+            <li>库无法识别：切换数据源或反馈诊断信息。</li>
+          </ul>
+        </div>
+      </Modal>
     </section>
   )
 }
