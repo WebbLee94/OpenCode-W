@@ -12,6 +12,7 @@ pub mod messages;
 pub mod search;
 pub mod sessions;
 pub mod shell;
+pub mod storage;
 pub mod todos;
 
 // Re-export all command functions at the module root so that
@@ -26,4 +27,5 @@ pub use messages::*;
 pub use search::*;
 pub use sessions::*;
 pub use shell::*;
+pub use storage::*;
 pub use todos::*;

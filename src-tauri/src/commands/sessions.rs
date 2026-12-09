@@ -1037,6 +1037,7 @@ pub async fn sessions_delete(app: AppHandle, value: String) -> IpcResult<Session
                 if let Err(error) = state.refresh_schema_counts(&conn) {
                     log::warn!("刷新 schema 计数失败：{}", error);
                 }
+                crate::commands::storage::invalidate_storage_cache();
                 IpcResult::ok(result)
             }
             Err(e) => IpcResult::err(e),
@@ -1180,6 +1181,7 @@ pub async fn sessions_rename(
                 if let Err(error) = state.refresh_schema_counts(&conn) {
                     log::warn!("刷新 schema 计数失败：{}", error);
                 }
+                crate::commands::storage::invalidate_storage_cache();
                 IpcResult::ok(renamed)
             }
             Err(e) => IpcResult::err(e),
@@ -1332,6 +1334,7 @@ pub async fn sessions_move(
                 if let Err(error) = state.refresh_schema_counts(&conn) {
                     log::warn!("刷新 schema 计数失败：{}", error);
                 }
+                crate::commands::storage::invalidate_storage_cache();
                 IpcResult::ok(SessionMoveResult { migrated })
             }
             Err(e) => IpcResult::err(e),

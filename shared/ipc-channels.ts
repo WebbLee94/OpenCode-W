@@ -67,6 +67,13 @@ export const IPC_CHANNELS = {
   // Session Share — 仅保留会话详情页所需的单条查询
   SESSION_SHARE_GET: 'session-share:get',
 
+  // Storage attribution（体积归因）
+  STORAGE_OVERVIEW: 'storage:overview',
+  STORAGE_PROJECTS: 'storage:by-project',
+  STORAGE_SESSIONS: 'storage:by-session',
+  STORAGE_PART_TYPES: 'storage:by-part-type',
+  STORAGE_CAPABILITIES: 'storage:capabilities',
+
   // 事件：搜索索引构建进度
   SEARCH_EVENT_INDEX_PROGRESS: 'search:index-progress',
 } as const;

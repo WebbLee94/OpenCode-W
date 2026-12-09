@@ -1,7 +1,9 @@
-//! 架构守卫：`event` 只能是 display-only（仅消息详情/Part 明细可读）。
+//! 架构守卫：`event` 只能是 display-only（只读展示/归因，不得删除或写入）。
 //!
 //! ADR 0014 / 设计 §3.2 约束：`stats_v2`、`search`、`todos`、`fork_stats`、
-//! `cleanup`、`messages_list` 预览都不得读取 `event`。
+//! `messages_list` 预览都不得读取 `event`。
+//! v1.6 存储归因（`compat/storage.rs`）与清理预览的归档字节展示
+//! （`commands/cleanup.rs`）允许只读 `event`，但不得删除/清理 event 行。
 //!
 //! 这是源码级检查（而非运行期），因为 crate 是 bin-only，集成测试拿不到
 //! 生产函数的可见性。允许读取 `event` 的文件被显式列出；新增消费方必须先改
@@ -10,7 +12,12 @@
 use std::path::{Path, PathBuf};
 
 /// 允许出现 `FROM event` / `JOIN event` / `main.event` 的文件（相对 `src/`）。
-const EVENT_READ_ALLOWLIST: &[&str] = &["compat/event_parts.rs", "compat/messages.rs"];
+const EVENT_READ_ALLOWLIST: &[&str] = &[
+    "compat/event_parts.rs",
+    "compat/messages.rs",
+    "compat/storage.rs",
+    "commands/cleanup.rs",
+];
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let entries = std::fs::read_dir(dir)

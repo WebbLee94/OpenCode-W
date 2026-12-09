@@ -34,6 +34,8 @@ pub fn database_open(app: AppHandle, db: State<DbState>, value: String) -> IpcRe
             let db_state = db.inner().clone();
             let index = app.state::<crate::search::SearchIndex>().inner().clone();
             crate::search::ensure(&app, &db_state, &index);
+            // 后台预热存储 Fast 层：首屏打开存储页时命中缓存，避免冷启动长扫阻塞。
+            crate::commands::storage::prewarm_overview(&db);
             IpcResult::ok(abs_path)
         }
         Err(e) => IpcResult::err(e),

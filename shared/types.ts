@@ -62,6 +62,76 @@ export interface CompatReport {
   checkedAt: number
 }
 
+// 存储归因（storage:*，v1.6.0）
+export interface StorageCapabilities {
+  mode: SchemaMode;
+  hasEvent: boolean;
+  hasSessionPart: boolean;
+  hasTodo: boolean;
+  hasProject: boolean;
+  hasFts: boolean;
+  hasBlob: boolean;
+}
+
+export type StorageMeasurement = 'fast' | 'computing' | 'exact';
+
+export interface StorageCategory {
+  key: string;
+  label: string;
+  bytes: number;
+  sharePercent: number;
+  available: boolean;
+  detail?: string | null;
+}
+
+export interface StorageOverview {
+  fileBytes: number;
+  walBytes: number;
+  totalBytes: number;
+  freelistBytes: number;
+  pageBytes: number;
+  categories: StorageCategory[];
+  measurement: StorageMeasurement;
+  computedAt: number;
+  partial: boolean;
+  refreshing: boolean;
+}
+
+export interface StorageProjectRow {
+  projectId?: string | null;
+  projectName: string;
+  sessionCount: number;
+  messageBytes: number;
+  partBytes: number;
+  archiveBytes: number;
+  totalBytes: number;
+  drillable: boolean;
+}
+
+export interface StorageSessionRow {
+  sessionId: string;
+  title: string;
+  projectId?: string | null;
+  messageCount: number;
+  messageBytes: number;
+  partBytes: number;
+  reclaimableBytes: number;
+  archiveBytes: number;
+  lastActive: number;
+}
+
+export interface StorageSessionPage {
+  rows: StorageSessionRow[];
+  total: number;
+}
+
+export interface StoragePartTypeRow {
+  partType: string;
+  source: string;
+  count: number;
+  uniqueBytes: number;
+}
+
 // Database health info returned by database:health
 export interface HealthInfo {
   ok: boolean;
@@ -384,6 +454,8 @@ export interface CleanupPreviewDTO {
   messageCount: number;
   partCount: number;
   estimatedSize: number;   // bytes
+  /** 历史归档（event 表）字节数：仅目标会话事件；与 estimatedSize（message+part）分列 */
+  archiveBytes: number;
   sessions: SessionDTO[];
   /**
    * 结果里的子会话 id（父会话也在结果里）。

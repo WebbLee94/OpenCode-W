@@ -52,6 +52,12 @@ pub fn run() {
             // search index (FTS5 sidecar)
             commands::search_index_status,
             commands::search_ensure_index,
+            // storage attribution
+            commands::storage_capabilities,
+            commands::storage_overview,
+            commands::storage_by_project,
+            commands::storage_by_session,
+            commands::storage_by_part_type,
             // todos
             commands::todos_by_parent,
             // cleanup
@@ -130,6 +136,9 @@ pub fn run() {
             // 后台构建全文搜索索引（sidecar，不阻塞 UI、不写 OpenCode 库）。
             // 已有索引时这里只是一次增量检查；失败也不影响主流程（查询回退 LIKE）。
             if db_state.is_open() {
+                // 预热存储 Fast 层：首个存储页请求可命中缓存，避免冷启动长扫阻塞。
+                crate::commands::storage::prewarm_overview(db_state.inner());
+
                 let index = app.state::<search::SearchIndex>().inner().clone();
                 let status = search::ensure(app.handle(), db_state.inner(), &index);
                 log::info!("Search index status: {:?}", status.state);
