@@ -84,6 +84,30 @@ describe('tildifyPath', () => {
     expect(tildifyPath('/Users/webb/.local/share/opencode/opencode.db', '/Users/webb')).toBe('~/.local/share/opencode/opencode.db')
   })
 
+  it('masks Windows home and normalizes separators to /', () => {
+    expect(tildifyPath('C:\\Users\\webb\\dev\\app', 'C:\\Users\\webb')).toBe('~/dev/app')
+  })
+
+  it('handles mixed separators and a trailing separator on home', () => {
+    expect(tildifyPath('C:/Users/webb\\dev/app', 'C:\\Users\\webb\\')).toBe('~/dev/app')
+    expect(tildifyPath('/Users/webb/dev/app', '/Users/webb/')).toBe('~/dev/app')
+  })
+
+  it('returns ~ for the exact home directory', () => {
+    expect(tildifyPath('/Users/webb', '/Users/webb')).toBe('~')
+    expect(tildifyPath('/Users/webb/', '/Users/webb')).toBe('~')
+    expect(tildifyPath('C:\\Users\\webb', 'c:\\users\\webb')).toBe('~')
+  })
+
+  it('compares case-insensitively only for Windows-style paths', () => {
+    expect(tildifyPath('c:\\users\\WEBB\\dev', 'C:\\Users\\webb')).toBe('~/dev')
+    expect(tildifyPath('/users/webb/dev', '/Users/webb')).toBe('/users/webb/dev')
+  })
+
+  it('does not mask a sibling directory sharing the home prefix', () => {
+    expect(tildifyPath('/Users/webb2/dev', '/Users/webb')).toBe('/Users/webb2/dev')
+  })
+
   it('returns path unchanged when it is not under home', () => {
     expect(tildifyPath('/opt/data/opencode.db', '/Users/webb')).toBe('/opt/data/opencode.db')
   })

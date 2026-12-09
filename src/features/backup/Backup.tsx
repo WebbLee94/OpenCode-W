@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import type { BackupDTO, BackupPreviewDTO } from '../../../shared/types'
 import { IPC_CHANNELS } from '../../../shared/ipc-channels'
 import { invokeSafe, isTauri } from '../../lib/ipc'
-import { formatBytes, formatNumber, formatRelativeTime } from '../../lib/format'
+import { formatBytes, formatNumber, formatRelativeTime, tildifyPath } from '../../lib/format'
+import { useHomePath } from '../../lib/useHomePath'
 import PageHeader from '../../components/PageHeader'
 import { useOptionalDataSource, useSchemaStatus } from '../datasource/useDataSource'
 import { HardDrive, Archive, Trash2, RotateCcw, Download, Upload, AlertTriangle, Check, X, Clock } from 'lucide-react'
@@ -11,6 +12,7 @@ function Backup() {
   // Schema 状态（格式不受支持时的降级）
   const { derived: schema } = useSchemaStatus()
   const { dbPath } = useOptionalDataSource()
+  const homePath = useHomePath()
   const schemaBlocked = schema.key === 'unsupported'
   // 恢复会替换当前数据库：格式未识别时禁用（迁移态写保护由后端自行校验）
   const restoreBlocked = schemaBlocked
@@ -169,7 +171,8 @@ function Backup() {
               {schemaBlocked && copyPath && (
                 <div className="flex items-start gap-2 text-gray-600">
                   <Archive size={14} className="text-gray-400 mt-0.5 shrink-0" />
-                  <span className="font-mono text-xs break-all">将复制：{copyPath}</span>
+                  {/* 仅展示脱敏；实际复制由后端使用已打开的库路径 */}
+                  <span className="font-mono text-xs break-all">将复制：{tildifyPath(copyPath, homePath)}</span>
                 </div>
               )}
               {/* 统计不可用时显示「内容统计不可用」，不显示 0 */}

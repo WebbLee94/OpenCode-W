@@ -20,6 +20,10 @@ vi.mock('@/lib/ipc', () => ({
   isTauri: () => true,
 }))
 
+vi.mock('@tauri-apps/api/path', () => ({
+  homeDir: () => Promise.resolve('/Users/tester'),
+}))
+
 afterEach(() => {
   cleanup()
   invokeSafe.mockReset()
@@ -82,17 +86,17 @@ describe('Backup 降级态', () => {
   it('unsupported：禁用「恢复」，导出可用并显示被复制的路径，内容统计不可用', async () => {
     invokeSafe.mockResolvedValue([BACKUP])
 
-    renderBackup({ kind: 'unsupported', reason: '缺少 session_message / session_v2 等表', path: null })
+    renderBackup({ kind: 'unsupported', reason: '缺少 session_message / session_v2 等表', path: null }, '/Users/tester/opencode.db')
 
     const restore = await waitFor(() => screen.getByRole('button', { name: /恢复/ }) as HTMLButtonElement)
     expect(restore.disabled).toBe(true)
     expect(screen.getByText(/恢复会替换当前数据库，需要先能识别数据库格式/)).toBeTruthy()
 
-    // 导出保持可用，并显示被复制的路径
+    // 导出保持可用，并显示被复制的路径（展示脱敏为 ~）
     const create = screen.getByRole('button', { name: /立即备份/ }) as HTMLButtonElement
     expect(create.disabled).toBe(false)
     expect(screen.getByText('文件级复制，不解析内容')).toBeTruthy()
-    expect(screen.getByText(/将复制：/)).toBeTruthy()
+    expect(screen.getByText('将复制：~/opencode.db')).toBeTruthy()
     expect(screen.getByText('内容统计不可用')).toBeTruthy()
   })
 

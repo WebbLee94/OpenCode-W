@@ -5,6 +5,7 @@ import Messages from './features/messages/Messages'
 import Cleanup from './features/cleanup/Cleanup'
 import Backup from './features/backup/Backup'
 import Settings from './features/settings/Settings'
+import StoragePage from './features/storage/StoragePage'
 import { ChevronRight } from 'lucide-react'
 import { ToastProvider } from './components/ToastProvider'
 import { Sidebar } from './components/Sidebar'
@@ -16,7 +17,8 @@ function Breadcrumb() {
   const location = useLocation()
   const path = location.pathname
 
-  const crumbs: { label: string; path?: string }[] = [{ label: '首页', path: '/' }]
+  const isStorage = path.startsWith('/storage')
+  const crumbs: { label: string; path?: string }[] = [{ label: isStorage ? '仪表盘' : '首页', path: '/' }]
 
   if (path.startsWith('/sessions')) {
     const match = path.match(/^\/sessions\/([^/]+)\/messages$/)
@@ -37,6 +39,8 @@ function Breadcrumb() {
     crumbs.push({ label: '清理向导' })
   } else if (path.startsWith('/backup')) {
     crumbs.push({ label: '备份恢复' })
+  } else if (path.startsWith('/storage')) {
+    crumbs.push({ label: '存储归因' })
   }
 
   return (
@@ -90,6 +94,7 @@ function App() {
                 <Route path="/sessions/:sessionId/messages" element={<Messages />} />
                 <Route path="/cleanup" element={<Cleanup />} />
                 <Route path="/backup" element={<Backup />} />
+                <Route path="/storage" element={<StoragePage />} />
                 <Route path="/settings" element={<Settings />} />
               </Route>
             </Routes>

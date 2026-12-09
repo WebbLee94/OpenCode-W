@@ -8,6 +8,8 @@
  *   - 不显示任何统计数字，避免被误读为「数据被删」
  */
 import { AlertTriangle, FolderOpen, Loader2, RefreshCw } from 'lucide-react'
+import { tildifyPath } from '@/lib/format'
+import { useHomePath } from '@/lib/useHomePath'
 
 export interface SchemaBlockedStateProps {
   reason?: string | null
@@ -31,6 +33,7 @@ export function SchemaBlockedState({
   onReveal,
   onSwitch,
 }: SchemaBlockedStateProps) {
+  const homePath = useHomePath()
   return (
     <div className="flex items-center justify-center py-16 px-4" data-testid="schema-blocked-state">
       <div className="max-w-xl w-full text-center">
@@ -42,7 +45,8 @@ export function SchemaBlockedState({
         <p className="font-mono text-xs leading-5 text-gray-500 break-all whitespace-pre-wrap mb-1">
           {reason || DEFAULT_REASON}
         </p>
-        {path && <p className="font-mono text-xs text-gray-400 break-all mb-4">{path}</p>}
+        {/* 仅展示脱敏；打开目录等动作由调用方持原始路径 */}
+        {path && <p className="font-mono text-xs text-gray-400 break-all mb-4">{tildifyPath(path, homePath)}</p>}
         <div className="flex flex-wrap items-center justify-center gap-2">
           <button
             type="button"

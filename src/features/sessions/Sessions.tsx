@@ -4,7 +4,8 @@ import type { SessionDTO, SessionDetailDTO, SessionFilter, TodoDTO, SessionShare
 import { IPC_CHANNELS } from '../../../shared/ipc-channels'
 import { invokeSafe, openExternal } from '../../lib/ipc'
 import { open as showDialog } from '@tauri-apps/plugin-dialog'
-import { formatBytes, formatNumber, formatLargeNumber, formatRelativeTime, sumTokenTotal, truncateText, toLocalDateString, toLocalDateStringDaysAgo } from '../../lib/format'
+import { formatBytes, formatNumber, formatLargeNumber, formatRelativeTime, sumTokenTotal, truncateText, toLocalDateString, toLocalDateStringDaysAgo, tildifyPath } from '../../lib/format'
+import { useHomePath } from '../../lib/useHomePath'
 import { useToast } from '../../hooks/useToast'
 import ConfirmDialog from '../../components/ConfirmDialog'
 import {
@@ -76,6 +77,7 @@ function Sessions() {
   // Schema 状态（格式不受支持时的降级）
   const { derived: schema, refreshing: schemaRefreshing, refresh: refreshSchema } = useSchemaStatus()
   const { dbPath } = useOptionalDataSource()
+  const homePath = useHomePath()
   const schemaBlocked = schema.key === 'unsupported'
   // v2 后端删除会递归子会话（`collect_targets` 走 session_v2.parent_id）；
   // v1 后端不递归（没有 session_v2 表，只删当前会话）。文案必须按方言区分，
@@ -103,7 +105,7 @@ function Sessions() {
 
   const sortedProjects = useMemo(() =>
     projects.filter(p => !projectSearch || p.toLowerCase().includes(projectSearch.toLowerCase()))
-      .sort((a, b) => (a.split('/').pop() || a).localeCompare(b.split('/').pop() || b))
+      .sort((a, b) => pathBasename(a).localeCompare(pathBasename(b)))
   , [projects, projectSearch])
 
   // Filter state
@@ -592,7 +594,7 @@ const listRef = useRef<HTMLDivElement>(null)
                             const { modelId, providerId } = parseModelJson(selectedSession.model)
                             return (
                               <div className="space-y-2 text-sm">
-                                <p><span className="text-gray-500">目录:</span> {selectedSession.directory || '-'}</p>
+                                <p><span className="text-gray-500">目录:</span> {selectedSession.directory ? tildifyPath(selectedSession.directory, homePath) : '-'}</p>
                                 <p><span className="text-gray-500">厂商:</span> {providerId}</p>
                                 <p><span className="text-gray-500">模型:</span> <span className="font-mono">{modelId}</span></p>
                                 <p><span className="text-gray-500">时间:</span> {selectedSession.time_created ? new Date(selectedSession.time_created).toLocaleString() : '-'}</p>
@@ -893,7 +895,7 @@ const listRef = useRef<HTMLDivElement>(null)
               onClick={() => setProjectOpen(!projectOpen)}
               className="w-full appearance-none rounded-md border border-gray-300 bg-white py-2 pl-9 pr-8 text-sm text-gray-900 text-left truncate focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
             >
-              {projectId ? projectId.split('/').pop() || projectId : '全部项目'}
+              {projectId ? pathBasename(projectId) : '全部项目'}
             </button>
             <ChevronRight size={14} className={`pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 transition-transform ${projectOpen ? 'rotate-90' : 'rotate-0'}`} />
             {projectOpen && (
@@ -911,7 +913,7 @@ const listRef = useRef<HTMLDivElement>(null)
                   {sortedProjects.map(p => (
                     <li key={p} className={`px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-100 truncate ${projectId === p ? 'bg-brand-50 text-brand-700' : ''}`}
                       onClick={() => { setProjectId(p); setProjectOpen(false); setProjectSearch(''); setPage(1); syncFiltersToUrl(startDate, endDate, p) }}>
-                      {p.split('/').pop() || p}
+                      {pathBasename(p)}
                     </li>
                   ))}
                 </ul>
@@ -1028,8 +1030,8 @@ const listRef = useRef<HTMLDivElement>(null)
                     {formatLargeNumber(session.total_tokens)}
                   </td>
                   <td className="px-4 py-3 text-right text-gray-600">{formatRelativeTime(session.time_updated)}</td>
-                  <td className="max-w-[200px] truncate pl-4 py-3 text-gray-500" title={session.directory || session.project_id || '-'}>
-                    {session.directory ? session.directory.split('/').pop() || session.directory : (session.project_id || '-')}
+                  <td className="max-w-[200px] truncate pl-4 py-3 text-gray-500" title={tildifyPath(session.directory || session.project_id || '-', homePath)}>
+                    {session.directory ? pathBasename(session.directory) : (session.project_id || '-')}
                   </td>
                 </tr>
               ))}
@@ -1083,13 +1085,22 @@ const listRef = useRef<HTMLDivElement>(null)
         }}
         title="确认迁移"
         confirmLabel={moving ? '迁移中...' : '确认迁移'}
-        message={`将 ${selectedIds.size} 个根会话迁移到：\n${batchMovePath}\n\n同步更新 directory 和 project_id，不涉及子会话。`}
+        message={`将 ${selectedIds.size} 个根会话迁移到：\n${tildifyPath(batchMovePath, homePath)}\n\n同步更新 directory 和 project_id，不涉及子会话。`}
       />
     </div>
   )
 }
 
 // ── Helpers ────────────────────────────────────────────────────────
+/**
+ * 取路径最后一段，同时识别 `/` 与 `\`。
+ * 末尾分隔符（如 `C:\dev\app\`）会被忽略，不会回退成整条原始路径。
+ */
+function pathBasename(path: string): string {
+  const segments = path.split(/[\\/]/).filter(Boolean)
+  return segments[segments.length - 1] || path
+}
+
 function parseModelJson(modelStr: string | undefined): { modelId: string; providerId: string } {
   if (!modelStr) return { modelId: '-', providerId: '-' }
   if (modelStr.startsWith('{')) {

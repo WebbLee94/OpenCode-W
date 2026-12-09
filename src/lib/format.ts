@@ -93,14 +93,33 @@ export function formatDateTime(timestamp: number): string {
 /**
  * 将用户 home 目录前缀替换为 ~，用于路径展示脱敏。
  * 例：/Users/webb/.local/share/opencode/opencode.db → ~/.local/share/opencode/opencode.db
- * 仅替换前缀；非 home 前缀路径原样返回。
+ *
+ * - `/` 与 `\` 统一后比较，home 末尾分隔符会被忽略；
+ * - 出现盘符或反斜杠时按 Windows 风格**大小写不敏感**比较，否则大小写敏感；
+ * - 命中时返回 `~` + 后缀（分隔符统一为 `/`），精确等于 home 时返回 `~`；
+ * - 非 home 前缀路径原样返回。
  */
 export function tildifyPath(path: string, home: string): string {
   if (!path || !home) return path
-  const normalizedHome = home.replace(/\/+$/, '')
-  if (!normalizedHome) return path
-  if (path === normalizedHome) return '~'
-  if (path.startsWith(normalizedHome + '/')) return '~' + path.slice(normalizedHome.length)
+  const trimmedHome = home.replace(/[\\/]+$/, '')
+  if (!trimmedHome) return path
+
+  const windowsStyle =
+    /^[A-Za-z]:/.test(trimmedHome) || /^[A-Za-z]:/.test(path) ||
+    trimmedHome.includes('\\') || path.includes('\\')
+
+  const slashedHome = trimmedHome.replace(/\\/g, '/')
+  const slashedPath = path.replace(/\\/g, '/')
+  const fold = (p: string) => (windowsStyle ? p.toLowerCase() : p)
+
+  const homeCmp = fold(slashedHome)
+  const pathCmp = fold(slashedPath)
+
+  // 精确 home（容忍路径末尾的分隔符）
+  if (pathCmp === homeCmp || pathCmp.replace(/\/+$/, '') === homeCmp) return '~'
+  if (pathCmp.startsWith(homeCmp + '/')) {
+    return '~/' + slashedPath.slice(slashedHome.length + 1)
+  }
   return path
 }
 
