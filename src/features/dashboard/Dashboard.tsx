@@ -56,7 +56,8 @@ import PageHeader from '@/components/PageHeader'
 import TooltipHint from '@/components/TooltipHint'
 import SchemaBlockedState from '@/features/datasource/SchemaBlockedState'
 import { useSchemaStatus, useOptionalDataSource } from '@/features/datasource/useDataSource'
-import { formatBytes, formatNumber, formatLargeNumber, sumTokenTotal, toLocalDateString, toLocalDateStringDaysAgo, subtractLocalDays, calendarDayDiff } from '@/lib/format'
+import { formatBytes, formatNumber, formatLargeNumber, sumTokenTotal, toLocalDateString, toLocalDateStringDaysAgo, subtractLocalDays, calendarDayDiff, tildifyPath } from '@/lib/format'
+import { useHomePath } from '@/lib/useHomePath'
 
 // ── 统计不可用时的统一占位 ─────────────────────────────────────
 // 后端拒绝或查询失败都落到这里：只给「暂不可用」，不再区分具体原因，
@@ -111,7 +112,11 @@ function SliceSurface({
           className="absolute right-3 top-3 z-10 animate-spin text-brand-400"
         />
       )}
-      <div className={refreshing ? 'opacity-60 transition-opacity' : undefined}>{children}</div>
+      {/* flex-1 + min-h-0：外层被拉成 flex 容器时（趋势图卡片），内容随之填满，
+          图表容器才能继续用 flex-1 拉伸；非 flex 场景下这些类不生效。 */}
+      <div className={`flex min-h-0 flex-1 flex-col ${refreshing ? 'opacity-60 transition-opacity' : ''}`}>
+        {children}
+      </div>
     </div>
   )
 }
@@ -350,6 +355,7 @@ function Dashboard() {
   const navigate = useNavigate()
   const { state: schemaState, derived: schema, refreshing: schemaRefreshing, refresh: refreshSchema } = useSchemaStatus()
   const { dbPath: contextDbPath } = useOptionalDataSource()
+  const homePath = useHomePath()
   // unsupported：整块换成受限占位，且**不发起任何统计 IPC**
   const schemaBlocked = schema.key === 'unsupported'
   // schema 尚未解析完成时先不发统计请求，避免 unsupported 下先拉一遍再丢弃
@@ -1016,10 +1022,11 @@ function Dashboard() {
         <PageHeader
           icon={<LayoutDashboard size={24} />}
           title="仪表盘"
-          description={blockedPath || undefined}
+          description={blockedPath ? tildifyPath(blockedPath, homePath) : undefined}
         />
         <SchemaBlockedState
           reason={schema.reason}
+          // 展示由占位组件内部脱敏；onReveal 仍使用原始路径
           path={blockedPath}
           refreshing={schemaRefreshing}
           onRetry={() => { void refreshSchema() }}
@@ -1144,7 +1151,10 @@ function Dashboard() {
       : ''
 
   return (
-    <div className="p-4 space-y-4 max-w-[1400px] mx-auto">
+    // 只有趋势 Tab 用 min-h-full + flex 让面板填满 main 的剩余高度；
+    // 概览 / 统计保持自然内容高度（概览底部只留 pb-4 的 16px 最小间隙，
+    // 窗口变高时间隙自然变大，窗口变矮时 main 滚动）。
+    <div className={`mx-auto flex max-w-[1400px] flex-col gap-4 px-4 pt-4 ${dashboardTab === 'trends' ? 'min-h-full' : ''}`}>
       {/* ── Toast notification ──────────────────────────────────── */}
       {toast && (
         <div
@@ -1161,7 +1171,7 @@ function Dashboard() {
       <PageHeader
         icon={<LayoutDashboard size={24} />}
         title="仪表盘"
-        description={dbPath || undefined}
+        description={dbPath ? tildifyPath(dbPath, homePath) : undefined}
         right={
           <div className="flex items-center gap-2">
             <button
@@ -1177,7 +1187,7 @@ function Dashboard() {
       />
 
       {/* ── Sub Tab Bar ──────────────────────────────────────────── */}
-      <div className="flex border-b border-gray-200 bg-white px-2 gap-0 -mt-2 mb-4 rounded-md">
+      <div className="flex border-b border-gray-200 bg-white px-2 gap-0 -mt-2 rounded-md">
         {DASHBOARD_TABS.map((tab) => (
           <button
             key={tab.key}
@@ -1195,7 +1205,7 @@ function Dashboard() {
       </div>
 
       {/* ── 全局时间范围（4 Tab 共享） ─────────────────────────────── */}
-      <div>
+      <div data-testid="time-range-section">
         <p className="text-xs text-gray-400 font-medium mb-2">⏱ 时间范围</p>
         <div className="flex items-center gap-3">
           <div className="inline-flex rounded-md border border-gray-300 overflow-hidden">
@@ -1249,15 +1259,15 @@ function Dashboard() {
 
       {/* ── Tab 内容（访问过的 tab 保活，切回不重挂载） ───────────── */}
       {visitedTabs.has('overview') && (
-        <div hidden={dashboardTab !== 'overview'} className="space-y-6">
+        <div hidden={dashboardTab !== 'overview'} data-testid="overview-panel" className="flex flex-col gap-6 pb-4">
           {/* ── 上部：左右结构 ── */}
-          <div className="grid grid-cols-2 gap-6 items-stretch">
+          <div data-testid="overview-top-grid" className="grid grid-cols-2 gap-6 items-stretch">
             {/* 左：时段统计 2×2 卡片 */}
             <div className="flex flex-col">
               <p className="text-xs text-gray-400 font-medium mb-2">📈 时段统计
               </p>
               {!dbStats && (fastStatus === 'loading' || fastStatus === 'idle') ? (
-                <div className="grid grid-cols-2 gap-4 flex-1">
+                <div className="grid grid-cols-2 gap-4">
                   {[1,2,3,4].map(i => (
                     <div key={i} className="bg-white rounded-lg border border-gray-200 p-5 animate-pulse">
                       <div className="h-3 bg-gray-200 rounded w-16 mb-3" />
@@ -1266,26 +1276,30 @@ function Dashboard() {
                   ))}
                 </div>
               ) : dbStats ? (
-                <div className="grid grid-cols-2 gap-4 flex-1 grid-rows-2">
+                <div className="grid grid-cols-2 gap-4 grid-rows-2">
                   <StatCard
                     label="根/子会话数"
                     value={`${formatNumber(dbStats.rootSessionCount)}/${formatNumber(dbStats.childSessionCount)}`}
                     icon={<MessageSquare size={20} />}
+                    className="h-[102px]"
                   />
                   <StatCard
                     label="项目数"
                     value={formatNumber(dbStats.projectCount)}
                     icon={<Folder size={20} />}
+                    className="h-[102px]"
                   />
                   <StatCard
                     label={isV2Schema ? '消息行数' : 'Part行数'}
                     value={formatNumber(dbStats.partCount)}
                     icon={<Layers size={20} />}
+                    className="h-[102px]"
                   />
                   <StatCard
                     label="估算成本"
                     value={tokenStats ? `$${(tokenStats.estimatedCost ?? 0).toFixed(2)}` : '-'}
                     icon={<DollarSign size={20} />}
+                    className="h-[102px]"
                   />
                 </div>
               ) : null}
@@ -1294,19 +1308,20 @@ function Dashboard() {
             {/* 右：Token 饼图统计（从趋势 Tab 移过来） */}
             <div className="flex flex-col">
               <p className="text-xs text-gray-400 font-medium mb-2">💰 Token 统计</p>
-              <div className="bg-white rounded-lg border border-gray-200 p-5 flex-1">
+              {/* 与左侧 2×2（102×2 + gap 16 = 220）等高 */}
+              <div className="bg-white rounded-lg border border-gray-200 p-4 h-[220px]">
                 <SliceSurface status={fastStatus} className="h-full">
                 {tokenStats && tokenPieData.length > 0 ? (
-                  <div className="flex items-center gap-6">
-                    <div className="w-40 h-40 flex-shrink-0">
+                  <div className="flex items-center gap-4">
+                    <div className="w-[120px] h-[120px] flex-shrink-0">
                       <ResponsiveContainer width="100%" height="100%">
                         <PieChart>
                           <Pie
                             data={tokenPieData}
                             cx="50%"
                             cy="50%"
-                            innerRadius={35}
-                            outerRadius={65}
+                            innerRadius={28}
+                            outerRadius={52}
                             paddingAngle={2}
                             dataKey="value"
                             stroke="none"
@@ -1331,40 +1346,41 @@ function Dashboard() {
                         </PieChart>
                       </ResponsiveContainer>
                     </div>
-                    <div className="flex-1 space-y-3 min-w-0">
-                      <div className="flex items-center justify-between border-b border-gray-100 pb-2 mb-1">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2 border-b border-gray-100 pb-1.5 mb-1.5">
                         <span className="text-xs font-semibold text-gray-700">所选范围 Token 合计</span>
                         <span className="text-sm font-semibold text-gray-900">{formatNumber(sumTokenTotal(tokenStats))}</span>
                       </div>
-                      <TokenMetricRow
-                        label="输入Token"
-                        value={formatNumber(tokenStats.inputTokens)}
-                        color="bg-brand-500"
-                      />
-                      <TokenMetricRow
-                        label="输出Token"
-                        value={formatNumber(tokenStats.outputTokens)}
-                        color="bg-emerald-500"
-                      />
-                      <TokenMetricRow
-                        label="推理Token"
-                        value={formatNumber(tokenStats.reasoningTokens)}
-                        color="bg-violet-500"
-                      />
-                      <TokenMetricRow
-                        label="缓存读Token"
-                        value={formatNumber(tokenStats.cacheRead)}
-                        color="bg-amber-500"
-                      />
-                      <TokenMetricRow
-                        label="缓存写Token"
-                        value={formatNumber(tokenStats.cacheWrite)}
-                        color="bg-rose-500"
-                      />
-                      <div className="border-t border-gray-100 pt-2 mt-2">
+                      {/* 6 指标单列 6 行：标签与数值完整显示，不截断 */}
+                      <div className="space-y-1.5">
                         <TokenMetricRow
-                           label="缓存命中率"
-                           value={`${(tokenStats.cacheHitRate ?? 0).toFixed(1)}%`}
+                          label="输入Token"
+                          value={formatNumber(tokenStats.inputTokens)}
+                          color="bg-brand-500"
+                        />
+                        <TokenMetricRow
+                          label="输出Token"
+                          value={formatNumber(tokenStats.outputTokens)}
+                          color="bg-emerald-500"
+                        />
+                        <TokenMetricRow
+                          label="推理Token"
+                          value={formatNumber(tokenStats.reasoningTokens)}
+                          color="bg-violet-500"
+                        />
+                        <TokenMetricRow
+                          label="缓存读Token"
+                          value={formatNumber(tokenStats.cacheRead)}
+                          color="bg-amber-500"
+                        />
+                        <TokenMetricRow
+                          label="缓存写Token"
+                          value={formatNumber(tokenStats.cacheWrite)}
+                          color="bg-rose-500"
+                        />
+                        <TokenMetricRow
+                          label="缓存命中率"
+                          value={`${(tokenStats.cacheHitRate ?? 0).toFixed(1)}%`}
                           color="bg-amber-500"
                         />
                       </div>
@@ -1383,7 +1399,7 @@ function Dashboard() {
           </div>
 
           {/* ── 下部：数据库概览（与时间范围无关） ── */}
-          <div>
+          <div data-testid="overview-db-section" className="flex flex-col">
             <p className="text-xs text-gray-400 font-medium mb-2">🗄 数据库概览
             </p>
             {!dbStats && (fastStatus === 'loading' || fastStatus === 'idle') ? (
@@ -1396,28 +1412,35 @@ function Dashboard() {
                 ))}
               </div>
             ) : dbStats ? (
-              <SliceSurface status={fastStatus}>
-              <div className="space-y-3">
+              <SliceSurface status={fastStatus} className="flex flex-col">
+              <div className="flex flex-col gap-2">
                 <div className="grid grid-cols-4 gap-4">
                   <StatCard
                     label="总大小"
                     value={formatBytes(dbStats.dbSize)}
                     icon={<Database size={20} />}
-                  />
+                    onClick={() => navigate('/storage')}
+                    className="h-[102px]"
+                  >
+                    <p className="text-xs text-brand-600 mt-1">查看构成 →</p>
+                  </StatCard>
                   <StatCard
                     label="可回收碎片"
                     value={formatBytes(dbStats.freelistSize)}
                     icon={<Trash2 size={20} />}
+                    className="h-[102px]"
                   />
                   <StatCard
                     label="WAL日志"
                     value={formatBytes(dbStats.walSize)}
                     icon={<FileText size={20} />}
+                    className="h-[102px]"
                   />
                   <StatCard
                     label="健康状态"
                     value={dbHealth ? formatNumber(dbHealth.pageCount) : '-'}
                     icon={<Heart size={20} />}
+                    className="h-[102px]"
                   >
                     {dbHealth && (
                       <p className="text-xs text-gray-400 mt-0.5">
@@ -1498,39 +1521,40 @@ function Dashboard() {
         <div
           hidden={dashboardTab !== 'trends'}
           data-testid="trends-panel"
-          className="grid grid-cols-2 gap-6 items-stretch"
+          // 隐藏时靠 hidden 属性（Tailwind preflight 的 [hidden] 规则）。
+          // 激活时才挂 flex：隐藏态不参与 flex 高度计算，Behavior 与布局都不受影响。
+          className={`space-y-6 pb-4 ${dashboardTab === 'trends' ? 'flex flex-1 flex-col' : ''}`}
         >
           {trendsError && (
-            <p role="status" className="col-span-2 text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded-md px-3 py-2">
+            <p role="status" className="text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded-md px-3 py-2">
               {trendsError.includes('更新失败') ? trendsError : STATS_UNAVAILABLE_NOTICE}
             </p>
           )}
+          <div data-testid="trends-grid" className="grid grid-cols-2 gap-6 flex-1">
           {/* Token 折线图（饼图已移到概览） */}
-          <div className="h-full flex flex-col">
-            <p className="text-xs text-gray-400 font-medium mb-2">📊 Token 趋势
-            </p>
-            <div className="bg-white rounded-lg border border-gray-200 p-5 relative flex-1 flex flex-col">
-              <SliceSurface status={fastStatus} className="flex-1 flex flex-col">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-sm font-medium text-gray-700">Token 趋势</h3>
-                <div className="inline-flex rounded-md border border-gray-200 overflow-hidden">
-                  {(['day', 'week', 'month'] as GroupBy[]).map((g) => (
-                    <button
-                      key={g}
-                      onClick={() => handleGroupByChange(g)}
-                      className={`px-3 py-1 text-xs font-medium transition-colors ${
-                        groupBy === g
-                          ? 'bg-brand-500 text-white'
-                          : 'bg-white text-gray-500 hover:bg-gray-50'
-                      }`}
-                    >
-                      {g === 'day' ? '天' : g === 'week' ? '周' : '月'}
-                    </button>
-                  ))}
-                </div>
+          <div className="flex flex-col">
+            <div className="flex min-h-10 items-center justify-between mb-2">
+              <p className="text-xs text-gray-400 font-medium">📊 Token 趋势</p>
+              <div className="inline-flex rounded-md border border-gray-200 overflow-hidden">
+                {(['day', 'week', 'month'] as GroupBy[]).map((g) => (
+                  <button
+                    key={g}
+                    onClick={() => handleGroupByChange(g)}
+                    className={`px-3 py-1 text-xs font-medium transition-colors ${
+                      groupBy === g
+                        ? 'bg-brand-500 text-white'
+                        : 'bg-white text-gray-500 hover:bg-gray-50'
+                    }`}
+                  >
+                    {g === 'day' ? '天' : g === 'week' ? '周' : '月'}
+                  </button>
+                ))}
               </div>
+            </div>
+            <div className="bg-white rounded-lg border border-gray-200 p-4 relative flex flex-1 flex-col">
+              <SliceSurface status={fastStatus} className="flex flex-1 flex-col">
               {tokenGroupData.length > 0 ? (
-                <div className="h-40">
+                <div className="flex-1 min-h-[160px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart data={tokenGroupData}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
@@ -1572,19 +1596,19 @@ function Dashboard() {
                   </ResponsiveContainer>
                 </div>
               ) : fastStatus === 'loading' || fastStatus === 'idle' ? (
-                <div className="h-40 flex items-center justify-center">
+                <div className="flex-1 min-h-[160px] flex items-center justify-center">
                   <Loader2 size={20} className="text-brand-400 animate-spin" />
                 </div>
               ) : (
-                <p className="text-sm text-gray-400 text-center py-8">暂无Token趋势数据</p>
+                <p className="flex-1 min-h-[160px] flex items-center justify-center text-sm text-gray-400 text-center">暂无Token趋势数据</p>
               )}
               </SliceSurface>
             </div>
           </div>
 
           {/* 成本趋势 (右上) */}
-          <div className="h-full flex flex-col">
-            <div className="flex items-center justify-between mb-2">
+          <div className="flex flex-col">
+            <div className="flex min-h-10 items-center justify-between mb-2">
               <p className="text-xs text-gray-400 font-medium">💰 成本趋势
                 {showCostCompare && prevCostTrend.length > 0 && prevRangeLabel && (
                   <span className="ml-2 text-xs text-gray-400 italic">（虚线：上期 {prevRangeLabel}）</span>
@@ -1600,10 +1624,10 @@ function Dashboard() {
                 />
               </label>
             </div>
-            <div className="bg-white rounded-lg border border-gray-200 p-5 flex-1 flex flex-col">
-              <SliceSurface status={trendsStatus} className="flex-1">
+            <div className="bg-white rounded-lg border border-gray-200 p-4 flex flex-1 flex-col">
+              <SliceSurface status={trendsStatus} className="flex flex-1 flex-col">
               {costTrend.length > 0 ? (
-                <div className="h-40">
+                <div className="flex-1 min-h-[160px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart data={mergedCostTrend}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
@@ -1632,19 +1656,19 @@ function Dashboard() {
                   </ResponsiveContainer>
                 </div>
               ) : trendsStatus === 'loading' || trendsStatus === 'idle' ? (
-                <div className="h-40 flex items-center justify-center">
+                <div className="flex-1 min-h-[160px] flex items-center justify-center">
                   <Loader2 size={20} className="text-brand-400 animate-spin" />
                 </div>
               ) : (
-                <p className="text-sm text-gray-400 text-center py-8">暂无数据</p>
+                <p className="flex-1 min-h-[160px] flex items-center justify-center text-sm text-gray-400 text-center">暂无数据</p>
               )}
               </SliceSurface>
             </div>
           </div>
 
           {/* 会话创建趋势 (左下) */}
-          <div className="h-full flex flex-col">
-            <div className="flex items-center justify-between mb-2">
+          <div className="flex flex-col">
+            <div className="flex min-h-10 items-center justify-between mb-2">
               <p className="text-xs text-gray-400 font-medium">
                 📅 会话创建趋势
                 <button
@@ -1672,10 +1696,10 @@ function Dashboard() {
                 />
               </label>
             </div>
-            <div className="bg-white rounded-lg border border-gray-200 p-5 flex-1 flex flex-col">
-              <SliceSurface status={trendsStatus} className="flex-1">
+            <div className="bg-white rounded-lg border border-gray-200 p-4 flex flex-1 flex-col">
+              <SliceSurface status={trendsStatus} className="flex flex-1 flex-col">
               {sessionTrend.length > 0 ? (
-                <div className="h-40">
+                <div className="flex-1 min-h-[160px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart
                       data={mergedSessionTrend}
@@ -1702,19 +1726,19 @@ function Dashboard() {
                   </ResponsiveContainer>
                 </div>
               ) : trendsStatus === 'loading' || trendsStatus === 'idle' ? (
-                <div className="h-40 flex items-center justify-center">
+                <div className="flex-1 min-h-[160px] flex items-center justify-center">
                   <Loader2 size={20} className="text-brand-400 animate-spin" />
                 </div>
               ) : (
-                <p className="text-sm text-gray-400 text-center py-8">暂无数据</p>
+                <p className="flex-1 min-h-[160px] flex items-center justify-center text-sm text-gray-400 text-center">暂无数据</p>
               )}
               </SliceSurface>
             </div>
           </div>
 
           {/* 消息活跃度趋势 (右下) */}
-          <div className="h-full flex flex-col">
-            <div className="flex items-center justify-between mb-2">
+          <div className="flex flex-col">
+            <div className="flex min-h-10 items-center justify-between mb-2">
               <p className="text-xs text-gray-400 font-medium">💬 消息活跃度趋势
                 {showMessageCompare && prevMessageTrend.length > 0 && prevRangeLabel && (
                   <span className="ml-2 text-xs text-gray-400 italic">（虚线：上期 {prevRangeLabel}）</span>
@@ -1730,10 +1754,10 @@ function Dashboard() {
                 />
               </label>
             </div>
-            <div className="bg-white rounded-lg border border-gray-200 p-5 flex-1 flex flex-col">
-              <SliceSurface status={trendsStatus} className="flex-1">
+            <div className="bg-white rounded-lg border border-gray-200 p-4 flex flex-1 flex-col">
+              <SliceSurface status={trendsStatus} className="flex flex-1 flex-col">
               {messageTrend.length > 0 ? (
-                <div className="h-40">
+                <div className="flex-1 min-h-[160px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart data={mergedMessageTrend}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
@@ -1762,20 +1786,21 @@ function Dashboard() {
                   </ResponsiveContainer>
                 </div>
               ) : trendsStatus === 'loading' || trendsStatus === 'idle' ? (
-                <div className="h-40 flex items-center justify-center">
+                <div className="flex-1 min-h-[160px] flex items-center justify-center">
                   <Loader2 size={20} className="text-brand-400 animate-spin" />
                 </div>
               ) : (
-                <p className="text-sm text-gray-400 text-center py-8">暂无数据</p>
+                <p className="flex-1 min-h-[160px] flex items-center justify-center text-sm text-gray-400 text-center">暂无数据</p>
               )}
               </SliceSurface>
             </div>
+          </div>
           </div>
         </div>
       )}
 
       {visitedTabs.has('stats') && (
-        <div hidden={dashboardTab !== 'stats'} className="space-y-6">
+        <div hidden={dashboardTab !== 'stats'} className="space-y-6 pb-4">
           {statsError && (
             <p role="status" className="text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded-md px-3 py-2">
               {statsError.includes('更新失败') ? statsError : STATS_UNAVAILABLE_NOTICE}
@@ -2015,14 +2040,15 @@ function Dashboard() {
 }
 
 // ── Token metric row sub-component ─────────────────────────────────
+// 单列 6 行中的一行：字段名与数值都完整显示（nowrap，不截断）。
 function TokenMetricRow({ label, value, color }: { label: string; value: string; color: string }) {
   return (
-    <div className="flex items-center justify-between">
+    <div data-testid="token-metric-row" className="flex items-center justify-between gap-2">
       <div className="flex items-center gap-2">
         <span className={`w-2 h-2 rounded-full ${color} flex-shrink-0`} />
-        <span className="text-xs text-gray-500">{label}</span>
+        <span data-testid="token-metric-label" className="text-xs text-gray-500 whitespace-nowrap">{label}</span>
       </div>
-      <span className="text-xs font-medium text-gray-800">{value}</span>
+      <span className="text-xs font-medium tabular-nums text-gray-800 whitespace-nowrap">{value}</span>
     </div>
   )
 }

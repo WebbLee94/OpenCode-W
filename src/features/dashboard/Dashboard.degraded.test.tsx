@@ -19,6 +19,10 @@ vi.mock('@/lib/ipc', () => ({
   isTauri: () => true,
 }))
 
+vi.mock('@tauri-apps/api/path', () => ({
+  homeDir: () => Promise.resolve('/Users/tester'),
+}))
+
 vi.mock('recharts', () => ({
   PieChart: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
   Pie: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
@@ -88,11 +92,14 @@ describe('Dashboard 降级态', () => {
   it('unsupported：整块受限占位，不发起任何统计 IPC，也不显示统计数字', async () => {
     invokeSafe.mockResolvedValue({})
 
-    renderDashboard({ kind: 'unsupported', reason: '缺少 session_message / session_v2 等表', path: '/tmp/bad.db' })
+    renderDashboard({ kind: 'unsupported', reason: '缺少 session_message / session_v2 等表', path: '/Users/tester/opencode.db' })
 
     await waitFor(() => expect(screen.getByTestId('schema-blocked-state')).toBeTruthy())
     expect(screen.getByText('无法读取这个数据库')).toBeTruthy()
     expect(screen.getByText(/为避免误判，这里不显示任何统计数字/)).toBeTruthy()
+    // 页头与占位块都只展示脱敏路径
+    expect(screen.getAllByText('~/opencode.db').length).toBeGreaterThan(0)
+    expect(screen.queryByText('/Users/tester/opencode.db')).toBeNull()
     expect(screen.getByRole('button', { name: '重新检测' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '打开所在目录' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '切换数据源' })).toBeTruthy()

@@ -7,17 +7,21 @@ interface StatCardProps {
   onClick?: () => void
   trend?: string
   children?: ReactNode
+  /** 追加到根节点的布局类（如统一高度 h-[102px]）。 */
+  className?: string
 }
 
-export default function StatCard({ label, value, icon, onClick, trend, children }: StatCardProps) {
+export default function StatCard({ label, value, icon, onClick, trend, children, className }: StatCardProps) {
   const Wrapper = onClick ? 'button' : 'div'
 
   return (
     <Wrapper
       onClick={onClick}
+      data-testid="stat-card"
       className={[
         'bg-white rounded-lg border border-gray-200 p-4 transition-shadow',
         onClick ? 'cursor-pointer hover:shadow-md active:shadow-sm' : '',
+        className ?? '',
       ].join(' ')}
     >
       <div className="flex items-start justify-between">
