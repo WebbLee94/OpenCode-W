@@ -1,6 +1,6 @@
 [package]
 name = "opencode-w"
-version = "1.5.1"
+version = "1.6.0"
 description = "OpenCode-W - AI 编程工程工坊"
 authors = ["Webb Lee"]
 license = "MIT"
