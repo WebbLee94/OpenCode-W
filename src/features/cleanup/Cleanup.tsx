@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState, useRef, useCallback } from 'react'
+import { Link } from 'react-router'
 import type { CleanupPreviewDTO, CleanupFilter, CleanupResultDTO, CleanupStrategy } from '../../../shared/types'
 import { IPC_CHANNELS } from '../../../shared/ipc-channels'
 import { invokeSafe } from '../../lib/ipc'
-import { formatBytes, formatNumber } from '../../lib/format'
+import { formatBytes, formatNumber, tildifyPath } from '../../lib/format'
+import { useHomePath } from '../../lib/useHomePath'
 import PageHeader from '../../components/PageHeader'
 import SchemaBlockedState from '../datasource/SchemaBlockedState'
 import { useSchemaStatus, useOptionalDataSource } from '../datasource/useDataSource'
@@ -17,22 +19,11 @@ const STRATEGY_OPTIONS: { value: CleanupStrategy; label: string; icon: typeof Cl
   { value: 'project', label: '按项目', icon: FolderOpen, description: '删除指定项目的所有会话' },
 ]
 
-function sanitizeProjectPath(p: string): string {
-  const home = '/Users/'
-  if (p.startsWith(home)) {
-    const rest = p.slice(home.length)
-    const slashIdx = rest.indexOf('/')
-    if (slashIdx !== -1) {
-      return '~/' + rest.slice(slashIdx + 1)
-    }
-  }
-  return p
-}
-
 function Cleanup() {
   // Schema 状态（格式不受支持时的降级）
   const { derived: schema, refreshing: schemaRefreshing, refresh: refreshSchema } = useSchemaStatus()
   const { dbPath, refresh: refreshDataSource } = useOptionalDataSource()
+  const homePath = useHomePath()
   const schemaBlocked = schema.key === 'unsupported'
 
   // Wizard step
@@ -380,7 +371,8 @@ function Cleanup() {
                       >
                         <option value="">-- 请选择项目 --</option>
                         {projects.map(p => (
-                          <option key={p} value={p}>{sanitizeProjectPath(p)}</option>
+                          // label 脱敏展示，value 保持原始路径供后端过滤
+                          <option key={p} value={p}>{tildifyPath(p, homePath)}</option>
                         ))}
                       </select>
                     </div>
@@ -434,7 +426,7 @@ function Cleanup() {
         </div>
 
         {/* Impact summary cards */}
-        <div className="grid grid-cols-4 gap-4 mb-6">
+        <div className="grid grid-cols-4 gap-4 mb-4">
           <div className="bg-red-50 border border-red-200 rounded-lg p-4">
             <div className="text-sm text-red-600 mb-1">将删除会话</div>
             <div className="text-2xl font-bold text-red-700">{formatNumber(summary?.sessionCount ?? 0)}</div>
@@ -453,10 +445,33 @@ function Cleanup() {
           </div>
         </div>
 
-        {/* Warning */}
-        <div className="flex items-center gap-2 p-3 bg-amber-50 border border-amber-200 rounded-lg mb-6 text-sm text-amber-800">
-          <AlertTriangle size={16} className="shrink-0" />
-          <span>建议执行前先备份数据库</span>
+        {/* Reclaim / archive split */}
+        <div className="bg-white border border-gray-200 rounded-lg p-4 mb-6 text-sm text-gray-700 space-y-1">
+          <div className="font-medium text-gray-900">
+            预计回收 {formatBytes(((preview.sessions.length > 0 ? summary?.estimatedSize : preview.estimatedSize) ?? 0))}（消息正文 + 内容块）
+          </div>
+          <div className="text-gray-600">
+            另有 {formatBytes(preview.archiveBytes ?? 0)} 历史归档会保留，不计入回收
+          </div>
+          <div className="text-gray-600">删除会话不会删除旧版过程记录</div>
+          <Link to="/storage" className="inline-block text-brand-600 hover:text-brand-800">
+            查看体积构成 →
+          </Link>
+        </div>
+
+        {/* 删除前影响清单 */}
+        <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-6 text-sm text-amber-900">
+          <div className="flex items-center gap-2 font-medium mb-2">
+            <AlertTriangle size={16} className="shrink-0" />
+            删除前影响清单
+          </div>
+          <ul className="list-disc pl-5 space-y-1 text-amber-800">
+            <li>删除后，统计与列表会相应减少。</li>
+            <li>旧版过程记录会保留，不会被这次清理删除。</li>
+            <li>现有备份仍包含这些记录，恢复备份后它们会回来。</li>
+            <li>清理会尝试整理数据库（VACUUM）：成功则文件缩小；失败则空间先回到可复用的空闲空间，文件暂时不会缩小。</li>
+            <li>建议执行前先备份数据库。</li>
+          </ul>
         </div>
 
         {/* Session list */}
@@ -571,7 +586,7 @@ function Cleanup() {
             disabled={!summary || summary.sessionCount === 0}
             className="flex items-center gap-2 px-6 py-2.5 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            确认清理
+            去清理会话（回收消息正文）
             <ChevronRight size={16} />
           </button>
         </div>
@@ -607,25 +622,34 @@ function Cleanup() {
                 <span className="font-medium text-gray-900">{formatNumber(result.deletedParts)}</span>
               </div>
               <div className="flex justify-between text-sm">
-                <span className="text-gray-600">实际释放空间</span>
+                <span className="text-gray-600">实际回收</span>
                 <span className="font-medium text-gray-900">{formatBytes(result.freedBytes)}</span>
               </div>
               <div className="border-t border-gray-200 pt-3 mt-3">
-                <h5 className="font-medium text-gray-900 mb-2">VACUUM 结果</h5>
-                <div className="space-y-2">
-                  <div className="flex justify-between text-sm">
-                    <span className="text-gray-600">清理前</span>
-                    <span className="font-medium text-gray-900">{formatBytes(result.vacuumBefore)}</span>
+                <h5 className="font-medium text-gray-900 mb-2">整理结果</h5>
+                {result.vacuumError ? (
+                  <div className="space-y-2">
+                    <div className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded p-3">
+                      整理未完成，文件暂时不会缩小。空间已先回到可复用的空闲空间。
+                    </div>
+                    <div className="flex justify-between text-sm">
+                      <span className="text-gray-600">整理失败时的空闲空间</span>
+                      <span className="font-medium text-gray-900">{formatBytes(result.freedBytes)}</span>
+                    </div>
+                    <div className="text-xs text-gray-500">原因：{result.vacuumError}</div>
                   </div>
-                  <div className="flex justify-between text-sm">
-                    <span className="text-gray-600">清理后</span>
-                    <span className="font-medium text-gray-900">{formatBytes(result.vacuumAfter)}</span>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex justify-between text-sm">
+                      <span className="text-gray-600">整理前文件大小</span>
+                      <span className="font-medium text-gray-900">{formatBytes(result.vacuumBefore)}</span>
+                    </div>
+                    <div className="flex justify-between text-sm">
+                      <span className="text-gray-600">整理后的文件大小</span>
+                      <span className="font-medium text-gray-900">{formatBytes(result.vacuumAfter)}</span>
+                    </div>
                   </div>
-                  <div className="flex justify-between text-sm">
-                    <span className="text-gray-600">回收空间</span>
-                    <span className="font-medium text-green-600">{formatBytes(result.vacuumBefore - result.vacuumAfter)}</span>
-                  </div>
-                </div>
+                )}
               </div>
             </div>
           </div>
@@ -665,7 +689,7 @@ function Cleanup() {
               <span className="font-medium text-gray-900">
                 {strategy === 'time' && `${days} 天前`}
                 {strategy === 'size' && `大于 ${sizeMB} MB`}
-                {strategy === 'project' && sanitizeProjectPath(projectId)}
+                {strategy === 'project' && tildifyPath(projectId, homePath)}
               </span>
             </div>
             <div className="border-t border-gray-200 pt-3">

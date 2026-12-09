@@ -511,6 +511,13 @@ pub struct CleanupPreviewDTO {
     pub message_count: i64,
     pub part_count: i64,
     pub estimated_size: i64,
+    /// 历史归档（`event` 表）字节数：只统计目标会话的事件行。
+    ///
+    /// 与 `estimated_size` 分列：`estimated_size` 仍只含 message+part（现有
+    /// 清理口径不变），归档字节单独展示，避免混淆两种来源。
+    /// v1 库无 `event` 表时恒为 0。
+    #[serde(default)]
+    pub archive_bytes: i64,
     pub sessions: Vec<SessionDTO>,
     /// 预览结果里的**子会话** id（父会话也在结果里）。
     ///

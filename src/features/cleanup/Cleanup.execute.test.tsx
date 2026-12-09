@@ -118,7 +118,7 @@ describe('Cleanup 执行后联动', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
     expect(screen.getByText('预览清理范围')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: /确认清理/ }))
+    fireEvent.click(screen.getByRole('button', { name: /去清理会话（回收消息正文）/ }))
     await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
 
     fireEvent.click(screen.getByRole('checkbox'))
@@ -130,22 +130,57 @@ describe('Cleanup 执行后联动', () => {
     expect(dataSource.refreshSchema).toHaveBeenCalledTimes(1)
     expect(dataSource.refresh).toHaveBeenCalledTimes(1)
 
-    // 结果页恢复 v1.3.5 的基础字段，不再按数据形态分列。
+    // 结果页展示基础计数字段与整理结果，不再按数据形态分列。
     expect(screen.getByText('清理结果')).toBeTruthy()
     expect(screen.getByText('删除会话数')).toBeTruthy()
     expect(screen.getByText('删除消息数')).toBeTruthy()
     expect(screen.getByText('删除消息行数')).toBeTruthy()
-    expect(screen.getByText('实际释放空间')).toBeTruthy()
-    expect(screen.getByText('VACUUM 结果')).toBeTruthy()
-    expect(screen.getByText('回收空间')).toBeTruthy()
+    expect(screen.getByText('实际回收')).toBeTruthy()
+    expect(screen.getByText('整理结果')).toBeTruthy()
+    expect(screen.getByText('整理前文件大小')).toBeTruthy()
+    expect(screen.getByText('整理后的文件大小')).toBeTruthy()
 
-    // 基础结果的数值仍来自顶层字段（freedBytes 1024 / 回收 4096-3072）
-    expect(screen.getAllByText('1.0 KB')).toHaveLength(2)
+    // 基础结果的数值仍来自顶层字段（freedBytes 1024）
+    expect(screen.getAllByText('1.0 KB')).toHaveLength(1)
 
     // 后端仍返回 v2 / legacy，但界面不再暴露
     expect(screen.queryByText('按数据形态')).toBeNull()
     expect(screen.queryByText('v2 数据')).toBeNull()
     expect(screen.queryByText('旧版副本')).toBeNull()
     expect(screen.queryByText(/共 Part/)).toBeNull()
+  })
+
+  it('result explains VACUUM failure without claiming shrink', async () => {
+    const failedResult = {
+      ...RESULT,
+      freedBytes: 1.8e9,
+      vacuumBefore: 9.7e9,
+      vacuumAfter: 9.7e9,
+      vacuumError: 'database is locked',
+    }
+    invokeSafe.mockImplementation(async (channel: string) => {
+      if (channel === IPC_CHANNELS.CLEANUP_PREVIEW) return PREVIEW
+      if (channel === IPC_CHANNELS.CLEANUP_EXECUTE) return failedResult
+      return []
+    })
+
+    vi.useFakeTimers()
+    renderCleanup()
+
+    fireEvent.click(screen.getByRole('button', { name: /下一步: 预览/ }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(screen.getByText('预览清理范围')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /去清理会话（回收消息正文）/ }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+
+    fireEvent.click(screen.getByRole('checkbox'))
+    fireEvent.click(screen.getByRole('button', { name: /确认清理/ }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+
+    expect(screen.getByText('实际回收')).toBeTruthy()
+    expect(screen.getByText(/文件暂时不会缩小/)).toBeTruthy()
+    expect(screen.getByText('整理失败时的空闲空间')).toBeTruthy()
+    expect(screen.queryByText('整理后的文件大小')).toBeNull()
   })
 })

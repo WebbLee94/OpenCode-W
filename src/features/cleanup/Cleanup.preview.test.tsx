@@ -60,6 +60,7 @@ const PREVIEW = {
   messageCount: 20,
   partCount: 42,
   estimatedSize: 1024,
+  archiveBytes: 0,
   sessions: [],
 }
 
@@ -70,6 +71,7 @@ const V2_MIXED_PREVIEW = {
   messageCount: 30,
   partCount: 44,
   estimatedSize: 4096,
+  archiveBytes: 0,
   sessions: [
     { id: 'm1', title: 'M1', msg_count: 8, data_size: 1000 },
     { id: 'm2', title: 'M2', msg_count: 7, data_size: 900 },
@@ -273,5 +275,26 @@ describe('Cleanup 预览不暴露数据形态（v1.3.5 呈现）', () => {
     expect(screen.getByText('共消息')).toBeTruthy()
     expect(screen.getByText('消息行数')).toBeTruthy()
     expect(screen.getByText('预计释放')).toBeTruthy()
+  })
+})
+
+describe('Cleanup 预览归因与删除影响（v1.6）', () => {
+  it('preview separates reclaim from retained archive', async () => {
+    invokeSafe.mockImplementation((channel: string) => {
+      if (channel === IPC_CHANNELS.CLEANUP_PREVIEW) {
+        return Promise.resolve({ ...PREVIEW, estimatedSize: 1.8e9, archiveBytes: 420e6, sessions: [], childSessionIds: [] })
+      }
+      return Promise.resolve([])
+    })
+
+    renderCleanup({ kind: 'ready', info: info({ mode: 'v2', migrationPhase: 'completed' }) })
+    fireEvent.click(screen.getByRole('button', { name: /下一步: 预览/ }))
+
+    expect(await screen.findByText(/预计回收 1.7 GB（消息正文 \+ 内容块）/)).toBeTruthy()
+    expect(screen.getByText(/另有 400.5 MB 历史归档会保留，不计入回收/)).toBeTruthy()
+    expect(screen.getByText('删除会话不会删除旧版过程记录')).toBeTruthy()
+    expect(screen.getByRole('link', { name: /查看体积构成/ })).toBeTruthy()
+    expect(screen.getByText('删除前影响清单')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /去清理会话（回收消息正文）/ })).toBeTruthy()
   })
 })

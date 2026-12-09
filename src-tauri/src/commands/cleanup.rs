@@ -502,6 +502,7 @@ fn build_v1_preview(
             message_count: 0,
             part_count: 0,
             estimated_size: 0,
+            archive_bytes: 0,
             sessions: Vec::new(),
             child_session_ids: Vec::new(),
             v2: None,
@@ -545,6 +546,8 @@ fn build_v1_preview(
         message_count,
         part_count,
         estimated_size,
+        // v1 库无 event 历史归档表。
+        archive_bytes: 0,
         sessions,
         child_session_ids: Vec::new(),
         v2: None,
@@ -589,6 +592,7 @@ fn build_v2_preview(
             message_count: 0,
             part_count: 0,
             estimated_size: 0,
+            archive_bytes: 0,
             sessions: Vec::new(),
             child_session_ids: Vec::new(),
             v2: Some(CleanupSideDTO {
@@ -657,12 +661,15 @@ fn build_v2_preview(
         part_count: v2_messages,
         estimated_size: v2_bytes,
     };
+    // 历史归档（event）字节单列：只统计目标会话，不混入 estimated_size。
+    let archive_bytes = archive_bytes_for_sessions(conn, &ids_json)?;
 
     Ok(CleanupPreviewDTO {
         session_count: sessions.len() as i64,
         message_count: v2.message_count,
         part_count: v2.part_count,
         estimated_size: v2.estimated_size,
+        archive_bytes,
         sessions,
         // 子会话（父会话也在结果里）：前端据此置灰，子会话不能单独取消勾选。
         child_session_ids: resolved
@@ -817,6 +824,35 @@ fn count_v2_sessions(conn: &rusqlite::Connection, ids_json: &str) -> Result<i64,
     .map_err(|e| e.to_string())
 }
 
+/// 目标会话的历史归档（event 表）字节数：只统计目标会话的事件行。
+///
+/// 与 `estimated_size`（message+part）分列：归档是独立来源，不混入现有口径。
+/// `event` 表不存在（极老库）或无命中时返回 0。
+fn archive_bytes_for_sessions(
+    conn: &rusqlite::Connection,
+    ids_json: &str,
+) -> Result<i64, String> {
+    if !compat::table_exists(conn, "event").map_err(|e| e.to_string())? {
+        return Ok(0);
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT aggregate_id, SUM(octet_length(data)) AS bytes
+               FROM main.event
+              WHERE aggregate_id IN (SELECT value FROM json_each(?1))
+              GROUP BY aggregate_id",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([ids_json], |row| row.get::<_, i64>(1))
+        .map_err(|e| e.to_string())?;
+    let mut total = 0i64;
+    for row in rows {
+        total += row.map_err(|e| e.to_string())?;
+    }
+    Ok(total)
+}
+
 /// v2 预览的一行：会话本体（消息数与体积在 Rust 侧按聚合结果填充）。
 #[derive(Debug, Clone)]
 struct V2SessionRow {
@@ -931,6 +967,7 @@ pub async fn cleanup_execute(
         if let Err(error) = state.refresh_schema_counts(&conn) {
             log::warn!("刷新 schema 计数失败：{}", error);
         }
+        crate::commands::storage::invalidate_storage_cache();
 
         // VACUUM to reclaim space (must be outside a transaction)。
         // 删除事务已提交：VACUUM 失败只降级为空闲空间未回收，不能把成功
@@ -1151,6 +1188,48 @@ mod tests {
             preview.sessions.iter().map(|s| s.data_size).sum::<i64>(),
             preview.estimated_size
         );
+    }
+
+    /// 清理预览单列历史归档字节：estimated_size 仍只含 message+part，
+    /// archive_bytes 只统计目标会话的 event 行，两者分列不混淆。
+    #[test]
+    fn preview_reports_archive_bytes_separately() {
+        let Some((_guard, conn, env)) = fixture("v2-mixed.db") else {
+            return;
+        };
+        assert!(env.is_v2());
+
+        // 夹具未必带 event 表：按真实 schema 最小列集补一张，确保查询可执行。
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS event (
+                id TEXT PRIMARY KEY,
+                aggregate_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                type TEXT NOT NULL,
+                data TEXT NOT NULL
+            );",
+        )
+        .expect("event table");
+
+        let baseline = build_v2_preview(&conn, &all_sessions_filter()).expect("预览必须成功");
+        let target_id = baseline.sessions[0].id.clone();
+        let baseline_estimated = baseline.estimated_size;
+
+        // 插入 event 行（归档来源）；不改 message/part。
+        conn.execute(
+            "INSERT INTO event (id, aggregate_id, seq, type, data)
+             VALUES ('evt_test_1', ?1, 99999, 'session.updated', '12345678')",
+            rusqlite::params![target_id],
+        )
+        .expect("insert event");
+
+        let preview = build_v2_preview(&conn, &all_sessions_filter()).expect("预览必须成功");
+
+        // estimated_size 仍是 message+part，不被 event 污染。
+        assert_eq!(preview.estimated_size, baseline_estimated);
+        // archive_bytes 单列归档字节（仅目标会话 event；比基线多 8 字节）。
+        assert_eq!(preview.archive_bytes, baseline.archive_bytes + 8);
+        assert_ne!(preview.archive_bytes, preview.estimated_size);
     }
 
     /// 预览计数必须与实际删除行数一致（v2-only：只删 v2 表，旧表原样保留）。

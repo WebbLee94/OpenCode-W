@@ -23,6 +23,10 @@ vi.mock('@/lib/ipc', () => ({
   isTauri: () => true,
 }))
 
+vi.mock('@tauri-apps/api/path', () => ({
+  homeDir: () => Promise.resolve('/Users/webb'),
+}))
+
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
@@ -121,6 +125,30 @@ function executeCallPayload(): Record<string, unknown> {
 }
 
 describe('Cleanup 按项目口径', () => {
+  it('项目下拉以 ~ 脱敏展示，过滤仍使用原始路径', async () => {
+    invokeSafe.mockImplementation(async (channel: string) => {
+      if (channel === IPC_CHANNELS.SESSIONS_PROJECTS) return [PROJECT_DIR]
+      if (channel === IPC_CHANNELS.CLEANUP_PREVIEW) return PREVIEW
+      return []
+    })
+
+    renderCleanup()
+    fireEvent.click(screen.getByText('按项目'))
+
+    const select = (await screen.findByRole('combobox')) as HTMLSelectElement
+    await waitFor(() => expect(select.options.length).toBe(2))
+    // 展示脱敏
+    expect(select.options[1].textContent).toBe('~/dev/demo')
+    expect(select.options[1].textContent).not.toContain('/Users/')
+
+    fireEvent.change(select, { target: { value: PROJECT_DIR } })
+    fireEvent.click(screen.getByRole('button', { name: /下一步: 预览/ }))
+    await waitFor(() => expect(screen.getByText('预览清理范围')).toBeTruthy())
+
+    // 动作使用原始路径
+    expect(previewCallPayload().projectId).toBe(PROJECT_DIR)
+  })
+
   it('任选项目后能在预览页看到非空会话列表', async () => {
     await selectProjectAndGoPreview()
 
@@ -139,7 +167,7 @@ describe('Cleanup 按项目口径', () => {
     await selectProjectAndGoPreview()
 
     // 走完确认 → 执行（等待 3 秒倒计时自然结束）
-    fireEvent.click(screen.getByRole('button', { name: /确认清理/ }))
+    fireEvent.click(screen.getByRole('button', { name: /去清理会话（回收消息正文）/ }))
     await waitFor(() => expect(screen.getByRole('checkbox')).toBeTruthy())
     fireEvent.click(screen.getByRole('checkbox'))
     await waitFor(

@@ -7,12 +7,11 @@ const invokeSafeMock = vi.fn().mockResolvedValue([])
 
 vi.mock('@/lib/ipc', () => ({
   invokeSafe: (...args: unknown[]) => invokeSafeMock(...args),
-  isTauri: () => false,
+  isTauri: () => true,
 }))
 
-vi.mock('@/lib/format', () => ({
-  formatBytes: (b: number) => `${b} B`,
-  formatNumber: (n: number) => String(n),
+vi.mock('@tauri-apps/api/path', () => ({
+  homeDir: () => Promise.resolve('/Users/webb'),
 }))
 
 afterEach(() => {
