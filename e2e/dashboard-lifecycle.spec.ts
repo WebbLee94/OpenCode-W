@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { installTauriStub, type QaBridge, type StubPlan, type TauriStub } from './helpers/tauri-stub'
 import { IPC_CHANNELS as CH } from '../shared/ipc-channels'
+import { roiSnapshot } from './helpers/roi-fixtures'
 
 /**
  * 仪表盘 / 设置 / 清理的请求生命周期 e2e —— 对应 B-3（请求生命周期）与
@@ -86,6 +87,7 @@ function basePlan(): StubPlan {
       [CH.DASHBOARD_PROVIDER_STATS]: [],
       [CH.DASHBOARD_PROJECT_RANKING]: [],
       [CH.SESSIONS_PROJECTS]: [],
+      [CH.ROI_SNAPSHOT]: roiSnapshot(),
     },
   }
 }
