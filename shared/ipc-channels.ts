@@ -74,6 +74,11 @@ export const IPC_CHANNELS = {
   STORAGE_PART_TYPES: 'storage:by-part-type',
   STORAGE_CAPABILITIES: 'storage:capabilities',
 
+  // ROI 与质量分析（v1.7）
+  ROI_SNAPSHOT: 'roi:snapshot',
+  ROI_SESSIONS: 'roi:sessions',
+  ROI_DOCTOR: 'roi:doctor',
+
   // 事件：搜索索引构建进度
   SEARCH_EVENT_INDEX_PROGRESS: 'search:index-progress',
 } as const;

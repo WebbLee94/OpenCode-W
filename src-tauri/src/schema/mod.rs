@@ -346,7 +346,7 @@ fn existing_tables(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
 }
 
 /// 表名只来自本模块常量，禁止拼接外部输入（SEC-003）。
-fn table_columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
+pub(crate) fn table_columns(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
     let mut stmt = conn.prepare(&format!("PRAGMA main.table_info(\"{table}\")"))?;
     let columns = stmt.query_map([], |row| row.get::<_, String>(1))?;
     let mut names = Vec::new();

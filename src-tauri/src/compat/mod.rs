@@ -35,6 +35,7 @@ pub mod event_parts;
 pub mod messages;
 pub mod part_shape;
 pub mod parts;
+pub mod roi_scan;
 pub mod storage;
 pub mod todos;
 pub mod write;

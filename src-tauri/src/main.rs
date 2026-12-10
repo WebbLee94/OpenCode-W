@@ -58,6 +58,10 @@ pub fn run() {
             commands::storage_by_project,
             commands::storage_by_session,
             commands::storage_by_part_type,
+            // roi (v1.7)
+            commands::roi_snapshot,
+            commands::roi_sessions,
+            commands::roi_doctor,
             // todos
             commands::todos_by_parent,
             // cleanup

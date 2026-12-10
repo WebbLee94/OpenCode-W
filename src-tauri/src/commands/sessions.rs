@@ -103,8 +103,8 @@ fn map_session_row(row: &Row) -> rusqlite::Result<SessionDTO> {
         time_updated,
         cost: row.get("cost")?,
         child_count: None,    // populated by batch query
-        // 会话列表不返回父子归属（清理预览才需要），保持缺省。
-        parent_id: None,
+        // 列表按 `check_parent_column` 决定是否投影 `s.parent_id`；v1 库无此列时为 None。
+        parent_id: row.get::<_, Option<String>>("parent_id").ok().flatten(),
     })
 }
 
@@ -721,6 +721,8 @@ pub async fn sessions_list(
 
         // Query rows — simple SELECT without heavy subqueries
         // msg_count, data_size, childCount are fetched via batch queries below.
+        // v2 才投影 parent_id；v1 库无此列，`map_session_row` 会保持 None。
+        let parent_select = if check_parent_column(&conn) { ", s.parent_id" } else { "" };
         let list_sql = format!(
             "SELECT s.id, s.title, s.directory, s.model, s.agent, s.project_id, \
              COALESCE(s.tokens_input, 0) as tokens_input, \
@@ -728,7 +730,7 @@ pub async fn sessions_list(
              COALESCE(s.tokens_reasoning, 0) as tokens_reasoning, \
              COALESCE(s.tokens_cache_read, 0) as tokens_cache_read, \
              COALESCE(s.tokens_cache_write, 0) as tokens_cache_write, \
-             s.cost, s.time_created, s.time_updated, \
+             s.cost, s.time_created, s.time_updated{parent_select}, \
              (COALESCE(s.tokens_input, 0) + COALESCE(s.tokens_output, 0) + COALESCE(s.tokens_reasoning, 0) + COALESCE(s.tokens_cache_read, 0) + COALESCE(s.tokens_cache_write, 0)) as total_tokens \
               FROM session s \
               {} ORDER BY {} {} LIMIT ? OFFSET ?",
@@ -1406,8 +1408,8 @@ mod tests {
     use rusqlite::Connection;
 
     use super::{
-        delete_session, fill_message_stats, move_sessions, rename_session, v2_session_stats,
-        v2_skill_ranking, v2_token_totals, v2_tool_ranking,
+        delete_session, fill_message_stats, map_session_row, move_sessions, rename_session,
+        v2_session_stats, v2_skill_ranking, v2_token_totals, v2_tool_ranking,
     };
     use crate::compat;
     use crate::models::dto::SessionDTO;
@@ -2039,5 +2041,18 @@ mod tests {
 
         assert_eq!(new_msgs.get("ses_size"), Some(&1), "消息行数不因 parts 翻倍");
         assert!(new_size > old_size, "新库体积含 session_part.data");
+    }
+
+    #[test]
+    fn map_session_row_reads_parent_id_when_projected() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        let sql = "SELECT 'ses_x' AS id, 't' AS title, NULL AS directory, NULL AS model,                    NULL AS agent, NULL AS project_id, 0 AS tokens_input, 0 AS tokens_output,                    0 AS tokens_reasoning, 0 AS tokens_cache_read, 0 AS tokens_cache_write,                    0.0 AS cost, 0 AS time_created, 0 AS time_updated, 0 AS total_tokens,                    'ses_parent' AS parent_id";
+        let dto: SessionDTO = conn.query_row(sql, [], map_session_row).expect("row maps");
+        assert_eq!(dto.parent_id.as_deref(), Some("ses_parent"));
+
+        // 未投影 parent_id 的查询（例如详情）不应报错，保持 None。
+        let sql_no_parent = sql.replace("'ses_parent' AS parent_id", "NULL AS other");
+        let dto: SessionDTO = conn.query_row(&sql_no_parent, [], map_session_row).expect("row maps");
+        assert_eq!(dto.parent_id, None);
     }
 }
