@@ -132,6 +132,331 @@ export interface StoragePartTypeRow {
   uniqueBytes: number;
 }
 
+// ─── ROI 与质量分析（v1.7）───────────────────────────────────────────────
+// 镜像 Rust `src-tauri/src/models/roi.rs`：字段一一对应，序列化为 camelCase。
+// Rust 枚举 `Scope` / `Measurement` 在此命名为 RoiScope / RoiMeasurement，
+// 避免与全局的其它 Scope 概念混淆。
+
+/** 会话范围：只统计主会话（`root`），或包含全部子代理（`all`）。 */
+export type RoiScope = 'root' | 'all'
+
+/** 测量状态：慢路径先返回 `computing`，前端轮询到 `ready` 后整体替换。 */
+export type RoiMeasurement = 'ready' | 'computing'
+
+/** 样本量与分母（覆盖率 = measured / total）。 */
+export interface Coverage {
+  measured: number
+  total: number
+}
+
+/** 当前统计窗口；startMs / endMs 为空表示该端不设限。 */
+export interface RoiWindow {
+  range: string
+  startMs: number | null
+  endMs: number | null
+}
+
+/** 范围行：主会话 / 子代理总数，以及当前窗口内实际计入的会话与消息数。 */
+export interface ScopeInfo {
+  mode: string
+  rootSessions: number
+  subagentSessions: number
+  countedSessions: number
+  messages: number
+}
+
+/** 某项指标不可用（缺表 / 缺列 / 旧版本）；UI 显示原因而不是 0。 */
+export interface Unavailable {
+  metric: string
+  reason: string
+}
+
+/** 结果计数（记录值或推断值各一份）。 */
+export interface OutcomeCounts {
+  succeeded: number
+  failed: number
+  interrupted: number
+  unfinished: number
+}
+
+/** 结果区块（B1）：记录值与推断值分列，互不污染。 */
+export interface OutcomesBlock {
+  recorded: Coverage
+  inferred: Coverage
+  recordedCounts: OutcomeCounts
+  inferredCounts: OutcomeCounts
+}
+
+/** 单个错误分类的聚合（用户语言分类）。 */
+export interface ErrorTypeRow {
+  kind: string
+  count: number
+  sessions: number
+  lastSeenMs: number
+}
+
+/** 错误趋势的一天（本地日期）。 */
+export interface ErrorDayRow {
+  date: string
+  count: number
+}
+
+/** 重试口径：上游自动重试（data.retry）与 OpenCode 会话恢复分开统计。 */
+export interface RetriesBlock {
+  autoRetries: number
+  resumeSessions: number
+  resumeAttempts: number
+}
+
+/** 错误与重试区块（B2）。 */
+export interface ErrorsBlock {
+  total: number
+  affectedSessions: number
+  finishCoverage: Coverage
+  byType: ErrorTypeRow[]
+  byDay: ErrorDayRow[]
+  retries: RetriesBlock
+}
+
+/** 分位数（P50 / P90 / P95）；estimated 表示样本过大时使用了估算。 */
+export interface Percentiles {
+  p50: number
+  p90: number
+  p95: number
+  sample: number
+  estimated: boolean
+}
+
+/** 单个模型（含 variant）的首 token 延迟。 */
+export interface ModelLatencyRow {
+  model: string
+  provider: string
+  variant: string
+  ttft: Percentiles
+  sample: number
+  sampleInsufficient: boolean
+}
+
+/** 延迟区块（B3）。 */
+export interface LatencyBlock {
+  ttft: Percentiles
+  total: Percentiles
+  outputSpeed: Percentiles
+  ttftCoverage: Coverage
+  /** 最早记录 firstToken 的消息时间（毫秒），用于「数据起始」说明。 */
+  dataSinceMs: number | null
+  byModel: ModelLatencyRow[]
+  /** 消息级 variant 缺失、回退到会话级的会话数。 */
+  fallbackSessions: number
+}
+
+/** 成本按结果分片；share 为占总成本的比例（0–1）。 */
+export interface CostSlice {
+  outcome: string
+  amount: number
+  share: number
+}
+
+/** 子代理成本独立行：scope=root 时不在总成本内，scope=all 时是其中一部分。 */
+export interface SubagentCostLine {
+  amount: number
+  shareOfAll: number
+  inScope: boolean
+}
+
+/** 会话成本与消息成本的对账。 */
+export interface Reconciliation {
+  sessionSum: number
+  messageSum: number
+  delta: number
+  sessionsChecked: number
+  mismatchedSessions: number
+  maxSessionDelta: number
+}
+
+/** 成本区块（B5）：$ 一律来自 assistant 消息的 cost，会话成本只用于对账。 */
+export interface CostBlock {
+  total: number
+  /** 固定四片：succeeded / failed / interrupted / unfinished，互斥且可加总。 */
+  byOutcome: CostSlice[]
+  failedWaste: number
+  interruptedCost: number
+  errorMessageCost: number
+  freeMessages: number
+  unusedMessages: number
+  subagent: SubagentCostLine
+  reconciliation: Reconciliation
+}
+
+/** variant 对比行（B4）：successRate 为 0–1 比例。 */
+export interface VariantRow {
+  model: string
+  provider: string
+  variant: string
+  sessions: number
+  messages: number
+  outcomes: Coverage
+  successRate: number
+  ttftP50: number
+  avgOutput: number
+  cost: number
+  sampleInsufficient: boolean
+}
+
+/** 模型对比行（B4）：按 model.id + provider 聚合，不拆 variant。 */
+export interface ModelRow {
+  model: string
+  provider: string
+  sessions: number
+  messages: number
+  cost: number
+  ttftP50: number
+  sampleInsufficient: boolean
+}
+
+/** 工具调用来源构成（按调用数）。 */
+export interface ToolSources {
+  /** 来自 session_part 新表的调用数。 */
+  newTable: number
+  /** 来自消息内联 content[] 的调用数。 */
+  inline: number
+}
+
+/** 单个工具的可靠性。 */
+export interface ToolRow {
+  name: string
+  calls: number
+  errors: number
+  errorRate: number
+}
+
+/** 按模型拆分的工具可靠性。 */
+export interface ToolModelRow {
+  model: string
+  provider: string
+  calls: number
+  errors: number
+  errorRate: number
+}
+
+/** 工具调用的每日趋势。 */
+export interface ToolDayRow {
+  date: string
+  calls: number
+  errors: number
+}
+
+/** 工具可靠性区块（B6）：同一会话只取一种来源，不读 event 表。 */
+export interface ToolsBlock {
+  calls: number
+  completed: number
+  errors: number
+  running: number
+  /** errors / (completed + errors)；running 不进分母。 */
+  errorRate: number
+  sources: ToolSources
+  byTool: ToolRow[]
+  byModel: ToolModelRow[]
+  byDay: ToolDayRow[]
+}
+
+/** 子代理的父会话汇总。 */
+export interface ParentRow {
+  parentId: string
+  cost: number
+  sessions: number
+}
+
+/** 子代理区块（B7）。 */
+export interface SubagentsBlock {
+  sessions: number
+  cost: number
+  costShare: number
+  maxDepth: number
+  topParents: ParentRow[]
+}
+
+/** 下钻会话行。 */
+export interface RoiSessionRow {
+  sessionId: string
+  title: string
+  lastActiveMs: number
+  outcome: string
+  /** `recorded` / `inferred`。 */
+  outcomeSource: string
+  ttftMs: number
+  totalMs: number
+  cost: number
+  messages: number
+  errors: number
+  toolCalls: number
+}
+
+/** 下钻会话分页。 */
+export interface RoiSessionPage {
+  rows: RoiSessionRow[]
+  total: number
+}
+
+/** OpenCode 版本分布（Doctor 的 opencodeVersions）。 */
+export interface OpencodeVersionRow {
+  version: string
+  sessions: number
+}
+
+/** Doctor 指标覆盖摘要。 */
+export interface DoctorCoverage {
+  outcomes: Coverage
+  ttft: Coverage
+  variantFallbackSessions: number
+  toolSources: ToolSources
+}
+
+/** Doctor 原始计数。 */
+export interface DoctorRaw {
+  unknownPartTypes: number
+  unknownMessageTypes: number
+  scanMs: number
+  cacheHit: boolean
+  lastComputedMs: number
+}
+
+/**
+ * Doctor 诊断报告（C2）。
+ *
+ * `json` 是脱敏后的诊断 JSON（白名单投影，可直接粘贴到 Issue）：
+ * 只含 schemaId/mode/opencodeVersions/capabilities/coverage/reconciliation/raw，
+ * 不含路径、标题、会话 id 或错误原文。
+ */
+export interface DoctorReport {
+  schema: SchemaInfoDTO
+  capabilities: StorageCapabilities
+  compat: CompatReport
+  coverage: DoctorCoverage
+  reconciliation: Reconciliation
+  raw: DoctorRaw
+  json: string
+}
+
+/** `roi:snapshot` 的完整返回体。 */
+export interface RoiSnapshot {
+  generatedAtMs: number
+  elapsedMs: number
+  measurement: RoiMeasurement
+  window: RoiWindow
+  scope: ScopeInfo
+  outcomes: OutcomesBlock
+  errors: ErrorsBlock
+  latency: LatencyBlock
+  cost: CostBlock
+  variants: VariantRow[]
+  models: ModelRow[]
+  tools: ToolsBlock
+  subagents: SubagentsBlock
+  /** 不可用的指标及原因；空数组表示全部可用。 */
+  unavailable: Unavailable[]
+}
+
 // Database health info returned by database:health
 export interface HealthInfo {
   ok: boolean;

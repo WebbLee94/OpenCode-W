@@ -4,7 +4,7 @@ import SidebarGroup from './SidebarGroup'
 import { UpdateBadge } from '@/features/update/UpdateBadge'
 import { useDataSource, useSchemaStatus } from '@/features/datasource/useDataSource'
 import {
-  LayoutDashboard, MessageSquare, Trash2, HardDrive, Settings as SettingsIcon,
+  LayoutDashboard, MessageSquare, Trash2, HardDrive, Settings as SettingsIcon, Gauge,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -19,6 +19,7 @@ const navGroups: { label: string; items: NavItemDef[] }[] = [
     label: '概览',
     items: [
       { to: '/', label: '仪表盘', icon: LayoutDashboard },
+      { to: '/roi', label: 'ROI 与质量', icon: Gauge },
     ],
   },
   {

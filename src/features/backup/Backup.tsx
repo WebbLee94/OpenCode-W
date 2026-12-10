@@ -7,6 +7,7 @@ import { useHomePath } from '../../lib/useHomePath'
 import PageHeader from '../../components/PageHeader'
 import { useOptionalDataSource, useSchemaStatus } from '../datasource/useDataSource'
 import { HardDrive, Archive, Trash2, RotateCcw, Download, Upload, AlertTriangle, Check, X, Clock } from 'lucide-react'
+import { clearRoiSnapshotCache } from '@/features/roi/useRoi'
 
 function Backup() {
   // Schema 状态（格式不受支持时的降级）
@@ -103,6 +104,8 @@ function Backup() {
     setRestoreModal(prev => ({ ...prev, restoring: true }))
     try {
       await invokeSafe<{ path: string }>(IPC_CHANNELS.BACKUP_RESTORE, restoreModal.backup.filePath)
+      // 恢复后库已替换：清空 ROI 模块缓存，避免继续展示恢复前的快照。
+      clearRoiSnapshotCache()
       setRestoreModal(prev => ({ ...prev, restoring: false, success: true }))
       loadBackups()
     } catch (err) {

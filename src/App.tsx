@@ -6,6 +6,8 @@ import Cleanup from './features/cleanup/Cleanup'
 import Backup from './features/backup/Backup'
 import Settings from './features/settings/Settings'
 import StoragePage from './features/storage/StoragePage'
+import RoiPage from './features/roi/RoiPage'
+import DrillList from './features/roi/DrillList'
 import { ChevronRight } from 'lucide-react'
 import { ToastProvider } from './components/ToastProvider'
 import { Sidebar } from './components/Sidebar'
@@ -18,7 +20,10 @@ function Breadcrumb() {
   const path = location.pathname
 
   const isStorage = path.startsWith('/storage')
-  const crumbs: { label: string; path?: string }[] = [{ label: isStorage ? '仪表盘' : '首页', path: '/' }]
+  const isRoi = path.startsWith('/roi')
+  const crumbs: { label: string; path?: string }[] = [
+    { label: isStorage || isRoi ? '仪表盘' : '首页', path: '/' },
+  ]
 
   if (path.startsWith('/sessions')) {
     const match = path.match(/^\/sessions\/([^/]+)\/messages$/)
@@ -41,6 +46,8 @@ function Breadcrumb() {
     crumbs.push({ label: '备份恢复' })
   } else if (path.startsWith('/storage')) {
     crumbs.push({ label: '存储归因' })
+  } else if (isRoi) {
+    crumbs.push({ label: 'ROI 与质量' })
   }
 
   return (
@@ -95,6 +102,8 @@ function App() {
                 <Route path="/cleanup" element={<Cleanup />} />
                 <Route path="/backup" element={<Backup />} />
                 <Route path="/storage" element={<StoragePage />} />
+                <Route path="/roi" element={<RoiPage />} />
+                <Route path="/roi/sessions" element={<DrillList />} />
                 <Route path="/settings" element={<Settings />} />
               </Route>
             </Routes>
