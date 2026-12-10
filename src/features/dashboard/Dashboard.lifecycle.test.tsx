@@ -282,7 +282,12 @@ describe('Dashboard 请求生命周期', () => {
     renderDashboard()
     expect(screen.getByText('30/0')).toBeTruthy()
     await act(async () => { /* 让挂载 effect 跑完 */ })
-    expect(invokeSafe).not.toHaveBeenCalled()
+    // ROI 摘要卡有自己的快照缓存与 hook，不属于仪表盘统计缓存；这里只断言
+    // 仪表盘自身的数据不再发起 IPC。
+    const dashboardCalls = invokeSafe.mock.calls.filter(
+      ([channel]) => channel !== IPC_CHANNELS.ROI_SNAPSHOT,
+    )
+    expect(dashboardCalls).toEqual([])
   })
 
   it('shows an updating status while switching ranges with stale data on screen', async () => {

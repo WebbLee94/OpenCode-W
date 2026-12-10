@@ -56,6 +56,8 @@ import PageHeader from '@/components/PageHeader'
 import TooltipHint from '@/components/TooltipHint'
 import SchemaBlockedState from '@/features/datasource/SchemaBlockedState'
 import { useSchemaStatus, useOptionalDataSource } from '@/features/datasource/useDataSource'
+import SummaryCard from '@/features/roi/SummaryCard'
+import type { RoiRange } from '@/features/roi/api'
 import { formatBytes, formatNumber, formatLargeNumber, sumTokenTotal, toLocalDateString, toLocalDateStringDaysAgo, subtractLocalDays, calendarDayDiff, tildifyPath } from '@/lib/format'
 import { useHomePath } from '@/lib/useHomePath'
 
@@ -236,6 +238,37 @@ function computePrevTimeRange(current: TimeRange | undefined): TimeRange | undef
   return {
     startDate: toLocalDateString(prevStart),
     endDate: toLocalDateString(prevEnd),
+  }
+}
+
+// ── ROI 摘要的时间范围映射 ─────────────────────────────────────────
+
+const ROI_RANGE_LABEL: Record<RoiRange, string> = {
+  '7d': '近 7 天',
+  '30d': '近 30 天',
+  '90d': '近 90 天',
+  all: '全部时间',
+}
+
+/**
+ * 仪表盘时间范围 → ROI 摘要区间。
+ *
+ * ROI 快照只支持 7 / 30 / 90 天与全部时间四个预设；自定义范围无法用预设
+ * 表达（滚动窗口可能与自定义区间完全不重叠），返回 `null`，卡片明确说明
+ * 不支持，而不是拿一个近似区间冒充「跟随仪表盘」。
+ */
+function toRoiRange(preset: TimePreset): RoiRange | null {
+  switch (preset) {
+    case 'all':
+      return 'all'
+    case 7:
+      return '7d'
+    case 30:
+      return '30d'
+    case 90:
+      return '90d'
+    case 'custom':
+      return null
   }
 }
 
@@ -1141,6 +1174,9 @@ function Dashboard() {
   const isUpdating = fastLoading || slowLoading || trendsLoading
   const hasAnyData = anyFastData || anyStatsData || anyTrendsData
   const staleError = error ?? statsError ?? trendsError
+  // ROI 摘要跟随仪表盘时间范围；自定义范围无法映射到 ROI 预设，卡片会说明。
+  const roiRange = toRoiRange(timePreset)
+  const roiRangeLabel = roiRange ? ROI_RANGE_LABEL[roiRange] : '自定义范围'
   // 范围按钮下方唯一的 live region：加载中或失败保留旧数据时给出可见反馈。
   const statusText = isUpdating
     ? hasAnyData
@@ -1398,13 +1434,14 @@ function Dashboard() {
             </div>
           </div>
 
-          {/* ── 下部：数据库概览（与时间范围无关） ── */}
+          {/* ── 下部：数据库概览（与时间范围无关）；ROI 摘要作为同一行的第 5 卡，
+              保持该行高度不变，避免概览在 1280×800 产生纵向滚动 ── */}
           <div data-testid="overview-db-section" className="flex flex-col">
             <p className="text-xs text-gray-400 font-medium mb-2">🗄 数据库概览
             </p>
             {!dbStats && (fastStatus === 'loading' || fastStatus === 'idle') ? (
-              <div className="grid grid-cols-4 gap-4">
-                {[1,2,3,4].map(i => (
+              <div className="grid grid-cols-2 gap-4 min-[1100px]:grid-cols-5">
+                {[1,2,3,4,5].map(i => (
                   <div key={i} className="bg-white rounded-lg border border-gray-200 p-5 h-24 animate-pulse">
                     <div className="h-3 bg-gray-200 rounded w-16 mb-3" />
                     <div className="h-6 bg-gray-200 rounded w-24" />
@@ -1414,7 +1451,7 @@ function Dashboard() {
             ) : dbStats ? (
               <SliceSurface status={fastStatus} className="flex flex-col">
               <div className="flex flex-col gap-2">
-                <div className="grid grid-cols-4 gap-4">
+                <div className="grid grid-cols-2 gap-4 min-[1100px]:grid-cols-5">
                   <StatCard
                     label="总大小"
                     value={formatBytes(dbStats.dbSize)}
@@ -1448,6 +1485,7 @@ function Dashboard() {
                       </p>
                     )}
                   </StatCard>
+                  <SummaryCard compact range={roiRange} rangeLabel={roiRangeLabel} />
                 </div>
                 {dbHealth && (
                   <div className="bg-white rounded-lg border border-gray-200 p-3 flex gap-2 items-center flex-wrap">

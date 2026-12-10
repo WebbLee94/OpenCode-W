@@ -43,6 +43,35 @@ import { maskSecret } from './shareMask'
 const DEFAULT_PAGE_SIZE = 10
 const PAGE_SIZE_OPTIONS = [10, 20, 50] as const
 
+// 会话列表的子代理过滤芯片。
+// 与 ROI 页的范围开关**互不同步**：这里只读写自己的存储键（`sessions.parentFilter`），
+// ROI 页用 `roi.scope`。默认「全部」，且请求里显式带 `parentFilter: 'all'`
+// （后端缺省是仅主会话，不能省略）。
+type SessionParentFilter = 'all' | 'root' | 'children'
+
+const PARENT_FILTER_STORAGE_KEY = 'sessions.parentFilter'
+const PARENT_FILTER_OPTIONS: Array<{ value: SessionParentFilter; label: string }> = [
+  { value: 'all', label: '全部' },
+  { value: 'root', label: '仅主会话' },
+  { value: 'children', label: '仅子代理' },
+]
+
+function readSavedParentFilter(): SessionParentFilter {
+  const saved = localStorage.getItem(PARENT_FILTER_STORAGE_KEY)
+  return saved === 'root' || saved === 'children' ? saved : 'all'
+}
+
+/**
+ * 行标签：优先看后端下发的 `parentId`。
+ *
+ * 旧后端会话列表不下发 parentId（保持向后兼容），此时在「含子代理」视图里
+ * 按筛选口径兜底；「全部」视图无法区分，只能标主会话。
+ */
+function isSubagentRow(session: SessionDTO, parentFilter: SessionParentFilter): boolean {
+  if (session.parentId) return true
+  return parentFilter === 'children'
+}
+
 const TOKEN_PIE_COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899']
 
 const TODO_STATUS_LABEL: Record<string, string> = {
@@ -123,6 +152,7 @@ function Sessions() {
   const [endDate, setEndDate] = useState('')
   const [datePreset, setDatePreset] = useState('all')
   const [dateOpen, setDateOpen] = useState(false)
+  const [parentFilter, setParentFilter] = useState<SessionParentFilter>(readSavedParentFilter)
   const dateRef = useRef<HTMLDivElement>(null)
 
   const DATE_PRESETS = [
@@ -157,6 +187,13 @@ function Sessions() {
     else { setSortBy(col); setSortOrder('asc') }
     setPage(1)
   }
+
+  /** 芯片只改列表请求；详情 / 预览按会话 id 打开，不受影响。 */
+  const handleParentFilterChange = useCallback((value: SessionParentFilter) => {
+    setParentFilter(value)
+    localStorage.setItem(PARENT_FILTER_STORAGE_KEY, value)
+    setPage(1)
+  }, [])
 
   // Close date dropdown on outside click
   useEffect(() => {
@@ -244,6 +281,7 @@ const listRef = useRef<HTMLDivElement>(null)
       pageSize,
       startDate: startDate || undefined,
       endDate: endDate || undefined,
+      parentFilter,
     }
 
     setLoading(true)
@@ -257,7 +295,7 @@ const listRef = useRef<HTMLDivElement>(null)
         setTotal(0)
       })
       .finally(() => setLoading(false))
-  }, [debouncedSearch, projectId, sortBy, sortOrder, page, pageSize, startDate, endDate, schemaBlocked])
+  }, [debouncedSearch, projectId, sortBy, sortOrder, page, pageSize, startDate, endDate, parentFilter, schemaBlocked])
 
   // ─── Load projects list ──────────────────────────────────────────────────
 
@@ -867,9 +905,9 @@ const listRef = useRef<HTMLDivElement>(null)
 
         {/* unsupported：隐藏搜索框 / 项目筛选 / 日期筛选 */}
         {!schemaBlocked && (
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {/* Search */}
-          <div className="relative flex-1 max-w-md">
+          <div className="relative w-full md:w-auto md:flex-1 md:max-w-md">
             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
             <input
               type="text"
@@ -886,6 +924,38 @@ const listRef = useRef<HTMLDivElement>(null)
                 <X size={14} />
               </button>
             )}
+          </div>
+
+          {/* 子代理过滤芯片：只影响本列表，与 ROI 页的范围开关互不同步 */}
+          <div
+            role="group"
+            aria-label="按会话类型过滤"
+            className="flex w-full flex-wrap items-center gap-1.5 md:w-auto"
+          >
+            {PARENT_FILTER_OPTIONS.map((option, index) => {
+              const active = parentFilter === option.value
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleParentFilterChange(option.value)}
+                  className={`min-h-9 rounded-full border px-3 text-xs font-medium transition-colors ${
+                    // ≤ 768px：全部一行，另两个各半宽；不横向滚动、不收成下拉。
+                    index === 0 ? 'max-md:basis-full' : 'max-md:basis-[calc(50%-3px)]'
+                  } ${
+                    active
+                      ? 'border-brand-300 bg-brand-50 text-brand-700'
+                      : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              )
+            })}
+            <span className="basis-full text-[11px] leading-5 text-gray-400 md:ml-1 md:basis-auto">
+              只影响本列表；ROI 页的范围开关独立记忆。
+            </span>
           </div>
 
           {/* Project filter with search */}
@@ -1021,8 +1091,19 @@ const listRef = useRef<HTMLDivElement>(null)
                 >
                   <td className="w-8 p-2" onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={selectedIds.has(session.id)} onChange={() => toggleSelect(session.id)} /></td>
                   <td className="px-4 py-3 text-center text-gray-400 text-xs">{(page - 1) * pageSize + idx + 1}</td>
-                  <td className="max-w-xs truncate py-3 pr-4 font-medium text-gray-900" title={session.title || '无标题'}>
-                    {session.title || '无标题'}
+                  <td className="max-w-xs py-3 pr-4 font-medium text-gray-900" title={session.title || '无标题'}>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="truncate">{session.title || '无标题'}</span>
+                      <span
+                        className={`shrink-0 rounded-full border px-1.5 py-px text-[10px] font-medium ${
+                          isSubagentRow(session, parentFilter)
+                            ? 'border-blue-200 bg-blue-50 text-blue-700'
+                            : 'border-gray-200 bg-gray-50 text-gray-500'
+                        }`}
+                      >
+                        {isSubagentRow(session, parentFilter) ? '子代理' : '主会话'}
+                      </span>
+                    </span>
                   </td>
                   <td className="px-4 py-3 text-right text-gray-600">{((session as unknown as { childCount?: number }).childCount ?? 0).toLocaleString()}</td>
                   <td className="px-4 py-3 text-right text-gray-600">{formatBytes(session.data_size)}</td>
